@@ -275,22 +275,35 @@ jobs:
           echo "A7_RC=$?" >> "$GITHUB_ENV"
 
       # #147: a backtrace of every core the run left behind. Diagnostics only: it never changes the result (continue-on-error, and the
-      # Result step reads A7_RC only). Without debug symbols the frames show library names or addresses; that is itself the answer to
-      # "do we need -dbgsym packages or a RelWithDebInfo build".
+      # Result step reads A7_RC only). The first backtrace had names for exported symbols and `??` for internal frames; this step
+      # now installs the -dbgsym packages of the libraries in the crashing stack so the frames carry file and line numbers.
       - name: Backtraces of core dumps (#147)
         if: always()
         continue-on-error: true
         run: |
           shopt -s nullglob
           cores=(/tmp/cores/core.*)
+          # First backtrace (run 46407648512): function names for exported symbols, `??` for internal frames, no file or line
+          # numbers. The -dbgsym packages of the libraries in the crashing stack give both. They are installed after the run and
+          # only when there is a core, and match the installed versions (apt pins a dbgsym to its package). Diagnostics only.
+          symbols="not installed (no core file)"
+          if [ "${#cores[@]}" -gt 0 ]; then
+            if sudo apt-get install -y --no-install-recommends gdb \
+                ros-jazzy-rclcpp-dbgsym ros-jazzy-moveit-ros-planning-dbgsym ros-jazzy-moveit-ros-move-group-dbgsym >/tmp/dbgsym_apt.log 2>&1; then
+              symbols="installed: ros-jazzy-rclcpp-dbgsym, ros-jazzy-moveit-ros-planning-dbgsym, ros-jazzy-moveit-ros-move-group-dbgsym"
+            else
+              symbols="INSTALL FAILED, frames may lack file and line numbers (see below)"
+              sudo apt-get install -y --no-install-recommends gdb >/dev/null 2>&1 || true
+            fi
+          fi
           {
             echo '### Core dumps (#147)'
-            echo "${#cores[@]} core file(s)"
+            echo "${#cores[@]} core file(s). Debug symbols: $symbols"
+            [ "${symbols#INSTALL FAILED}" != "$symbols" ] && { echo '```'; tail -n 5 /tmp/dbgsym_apt.log; echo '```'; }
             for c in "${cores[@]}"; do
               exe=$(file "$c" | sed -n "s/.*execfn: '\([^']*\)'.*/\1/p")
               echo "#### $(basename "$c") ($exe)"
               echo '```'
-              sudo apt-get install -y --no-install-recommends gdb >/dev/null 2>&1 || true
               gdb -batch -ex 'thread apply all bt 30' "${exe:-/opt/ros/jazzy/lib/moveit_ros_move_group/move_group}" "$c" 2>&1 | tail -n 150
               echo '```'
             done
