@@ -494,6 +494,10 @@ jobs:
 
       - name: Verdict
         run: |
+          # For a strict run, re-run this workflow with the same dispatch settings and sequence: 'strict'
+          # will execute two legs sequentially. The verdict compares both legs and passes only if they are
+          # identical (same commits) and both legs are complete (8 of 8) with the required configuration.
+          # Pull request runs are always single-leg validation; re-running them does not make a strict verdict.
           set +e  # Record the exit code for Result, including single-leg validation.
           expect=$([ "${BASELINE1_SEQUENCE}" = "strict" ] && echo 2 || echo 1)
           # One matching artifact is extracted straight into legs/, several into one directory each: --find takes
