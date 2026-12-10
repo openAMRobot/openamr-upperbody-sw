@@ -4,6 +4,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Model tests](https://github.com/openAMRobot/openamr-upperbody-sw/actions/workflows/model-tests.yml/badge.svg)](https://github.com/openAMRobot/openamr-upperbody-sw/actions/workflows/model-tests.yml)
 
+> [!TIP]
+> **Join the team.** This repository is part of the OpenAMRobot track **Simulation and manipulation**. This is the combined robot model: mobile base, lift and two OpenArm 2.0 arms in one URDF, with MoveIt 2, Gazebo, MuJoCo and Isaac Sim. Most tasks start in simulation, no hardware needed. Take a [good first issue](https://github.com/search?q=org%3AopenAMRobot+label%3A%22good+first+issue%22+state%3Aopen&type=issues), open a draft pull request, and grow from one issue to owning a module. A maintainer answers within two working days, and contributors are credited on the [Team page](https://botshare.ai/team).
+>
+> **[See all ten tracks →](https://botshare.ai/contribute)** · **[Contributing guide →](CONTRIBUTING.md)**
+
 Community discussion: [openamr-upperbody-sw discussion #33](https://github.com/openAMRobot/openamr-upperbody-sw/discussions/33)
 
 ![OpenAMRobot 2.0 visualization (assembled, lift raised)](docs/media/hero.png)
@@ -124,6 +129,7 @@ OpenArm 2.0 components come from the official [OpenArm](https://github.com/enact
 - **Bringup:** launch files composing the base, upper body and arm integration from `openamrobot-manipulation`.
 - **Configuration metadata:** selected configuration IDs, model/configuration identity and calibration references.
 - **Lift control integration:** the lift height is joint state of `lift_joint`; the lift driver and its interlocks are owned by the firmware and safety work packages.
+- **Build 1 scene:** `openamrobot_build1_scene` puts the whole combined model in one Gazebo world with every device on a virtual CAN bus, Nav2 and MoveIt 2, and headless scenarios including faults. Simulation only, no safety function. See its [README](ros2/src/openamrobot_build1_scene/README.md) and [`docs/build1_scene.md`](docs/build1_scene.md).
 - **OpenArm software in the loop:** `openamrobot_openarm_emulator` runs the unmodified upstream arm driver over Linux virtual CAN against emulated motors whose motion comes from Gazebo, with fault injection. Simulation only, no safety function. See its [README](ros2/src/openamrobot_openarm_emulator/README.md).
 
 ### Current development scope
@@ -189,7 +195,7 @@ Part of the OpenAMRobot ecosystem: https://github.com/openAMRobot
 
 ## Ownership, licensing, and contributions
 
-OpenAMRobot is a project initiated, operated, and controlled by **Botshare LTD** (Cyprus Company ID HE479056). Botshare LTD owns the transferable economic rights in original OpenAMRobot material created by or validly assigned to it. Third-party material remains subject to its respective ownership, licences, and notices.
+OpenAMRobot is a project initiated, operated, and controlled by **Botshare LTD** (Cyprus Company ID HE479056). Botshare LTD owns the original OpenAMRobot material it created or that was assigned to it, and holds a permanent, sublicensable licence to contributions whose authors keep ownership. Third-party material remains subject to its respective ownership, licences, and notices.
 
 Original OpenAMRobot software and firmware are licensed under MIT, documentation under CC BY 4.0, and hardware design source under CERN-OHL-P-2.0, as mapped in [`LICENSING.md`](LICENSING.md). Public distribution grants the permissions stated in the applicable licence; it does not transfer ownership of underlying copyright, trademarks, patents, or other intellectual property.
 
