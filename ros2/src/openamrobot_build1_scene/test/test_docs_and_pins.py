@@ -85,7 +85,8 @@ def test_fault_reference_is_labelled_expected_not_certified():
     reference = read(package_path("config", "expected_reactions.yaml"))
     assert "NOT certified" in reference and "simulation-only" in reference.lower().replace("simulation only", "simulation-only")
     reactions = load_yaml("config", "expected_reactions.yaml")["reactions"]
-    assert set(reactions) == {"drive_bus_loss", "bms_bus_loss", "aux_bus_loss", "arm_bus_loss", "stale_sensors", "arm_power_cut"}
+    assert set(reactions) == {"drive_bus_loss", "bms_bus_loss", "aux_bus_loss", "arm_bus_loss", "stale_sensors", "arm_power_cut",
+                              "lift_permit_withdrawn", "lift_permit_stale", "lift_stall", "lift_motor_power_loss", "lift_hall_supply_loss"}
     for name, entry in reactions.items():
         assert entry["expected"] and entry["source"].strip() and entry["fault"].strip(), name
     rig = read(package_path("openamrobot_build1_scene", "rig.py"))

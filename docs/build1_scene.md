@@ -204,6 +204,31 @@ The fault scenarios record what the stack does today. `config/expected_reactions
 reference next to each: what the emulated device or the functional software is documented to do. These are expected
 behaviours. They are not certified safety behaviour and not safety requirements. This package implements none of them.
 
+### Lift stops and fault cases (RC2-D03, part 1)
+
+What the simulation covers of the lift, and where. Simulation only: nothing here is hardware, a safety function or a permit
+decision. The permit and the fault reaction of the real lift are firmware (CTL-017, lane H) and a safety proposal.
+
+| Case | Where | Playbook | What is recorded |
+|---|---|---|---|
+| Lift stays inactive unless both arms are stowed and the base is stopped | `openamrobot_upperbody_control` lift guard, `test_lift_guard_logic.py`, `test_lift_guard_node.py` | | the guard decision and its exit outcome |
+| Three stops L1000, L1175, L1350 reached with a permit | `scn02_lift_permit`, `scn16_lift_fast`, `scn18_lift_faults` | | joint position on `/joint_states` and in Gazebo, against the 3 mm window |
+| The stop by its Hall count | `scn18_lift_faults`, `lift_stops.py`, `test_lift_stops.py` | PB-LIFT-03 | the Hall count at each stop, the count difference against the model pitch, the stop the CTL-017 reports |
+| A move without a permit is refused, nothing moves | `scn02_lift_permit` | | refusal result, motion below 3 mm |
+| Permit withdrawn while moving: halt, target dropped, no resume | `scn18_lift_faults` | PB-LIFT-05 | halt, target, fault bits, motion after the permit returns |
+| Stale permit before the command is no permit | `scn18_lift_faults` | PB-LIFT-04 | refusal, motion, motion after the permit returns |
+| Permit frames lost on CAN3 while moving | `scn05_bus_loss` | PB-LIFT-05 | halt, target, no resume |
+| Stall (no Hall pulses): F03, halt, refused while latched, cleared by command | `scn18_lift_faults` | | fault bits, command result, position validity |
+| Motor power removed while moving: halt, no fault, no resume | `scn18_lift_faults` | | halt, target, fault bits, motion after power returns |
+| Hall supply lost while moving: F05, no height reported, no move before homing | `scn18_lift_faults` | PB-LIFT-03 | fault bits, reported position, command result |
+
+The Hall pitch, the stop sensor positions, the stall time, the permit freshness time and the refusal code are values of the
+CTL-017 emulator model, marked TODO(Evans) there. They are not measurements of the column. The rulings of open item #10 (Hall
+pins, counts per mm, direction, homing reference, permit freshness time, the three stops) replace them. The arm status that
+the guard reads from the arms (RC2-D04) is not part of part 1: until it exists the guard counts only the `park` pose as stowed.
+`scn18_lift_faults` ends with the lift unhomed on purpose; homing is not part of it. A scenario that meets the Hall rate rule
+of the model (real-time factor below about 0.55) reports BLOCKED, never PASS.
+
 ## Reality gaps this scene touches
 
 By subject, as named in the reality-gap register in audits. No gap is closed by this scene.

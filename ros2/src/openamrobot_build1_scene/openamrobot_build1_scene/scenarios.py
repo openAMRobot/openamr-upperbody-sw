@@ -188,6 +188,200 @@ def lift_permit(rig, log):
     rig.lift_permit(False)
 
 
+# ---------------------------------------------------------------- 18. lift: Hall count at the stops and the fault cases (RC2-D03)
+LIFT_CLEAR_FAULT, LIFT_HOMING = -3, -2          # /sil/lift/command: the host client's codes (stm32_host_client_node.py)
+LIFT_FAULT_TARGET_NONE = 0xFF                   # emulator_state target_stop with no target
+LIFT_R_FAULT, LIFT_R_RECOVERY = 3, 6            # cmd_result of a move refused with a fault latched / before homing (CTL-017 v1 table)
+
+
+def _lift_under_way(rig, log, stop, label, emulator="/sil/lift/emulator_state"):
+    """Permit on and fresh, move command to `stop`, wait until the lift is moving. Blocked below the CTL-017 model's Hall rate rule."""
+    rig.lift_permit(True)
+    log.require(rig.wait_permit_fresh_after_grant(3.0), f"{label}: the permit did not become fresh")
+    sim0, wall0, start = rig.sim_time(), time.monotonic(), rig.lift_truth()
+    rig.lift_command(stop)
+    moving = rig.wait(lambda: abs(rig.lift_truth() - start) > 0.02 and rig.get(emulator)["drive_on"], 20.0,
+                      f"{label}: lift under way", step=0.02)
+    factor = (rig.sim_time() - sim0) / max(1e-6, time.monotonic() - wall0)
+    if not moving and rig.get(emulator)["faults"] and factor < LIFT_MIN_RTF:
+        raise Blocked(f"{label}: the CTL-017 model faulted at real-time factor {factor:.2f}, below its Hall rate rule")
+    log.require(moving, f"{label}: the lift did not start")
+    return moving
+
+
+def _lift_back_to_l1000(rig, log, label):
+    """Permit on, move to L1000, permit off. A fault case ends here so the next one starts from the same place."""
+    rig.lift_permit(True)
+    rig.wait_permit_fresh_after_grant(3.0)
+    arrived = rig.lift_go(0, 45.0)
+    rig.lift_permit(False)
+    rig.wait_permit_state(False, 3.0, "permit withdrawn")
+    log.require(arrived, f"{label}: the lift did not return to L1000")
+    return arrived
+
+
+def lift_faults(rig, log):
+    """RC2-D03 part 1: the three indexed stops by their Hall count, and the lift fault cases, in the CTL-017 emulator over CAN3.
+
+    Hall count: the count read at L1000, L1175 and L1350 differs by the model's counts for 175 mm (the pitch is a TODO(Evans) value,
+    open item #10) and the emulator reports the indexed stop it is at. Fault cases: a permit withdrawn while the lift moves, a stale
+    permit before the command, a stall, motor power removed while moving, the Hall supply lost while moving. Each records what the
+    CTL-017 model does today next to the reference of config/expected_reactions.yaml. No real permit or fault reaction is claimed:
+    that is firmware (lane H). Simulation only."""
+    from std_msgs.msg import Bool, String
+    from openamrobot_build1_scene import lift_stops
+    ref = reference()
+    emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
+    limits(rig, log, "The CTL-017 emulator models a proposal. The permit COB-ID, period, timeout and refusal code are SIL test values.",
+           f"Hall pitch {lift_stops.MM_PER_HALL} mm per count and the stop sensor positions {lift_stops.SENSOR_POSITIONS_MM} mm are "
+           "emulator values marked TODO(Evans). They are not measurements of the column.")
+    log.require(rig.get(emulator)["permit_gate"], "the permit gate of the CTL-017 emulator is off")
+    log.require(rig.get(emulator)["position_mm"] is not None, "the lift position is not valid at the start (it is not homed)")
+
+    # --- the three stops by their Hall count (PB-LIFT-03: a position is reported only when it is valid)
+    counts = {}
+    for stop in (0, 1, 2, 0):
+        label = f"lift_stop_{lift_stops.STOP_NAMES[stop]}"
+        rig.lift_permit(True)
+        rig.wait_permit_fresh_after_grant(3.0)
+        arrived = rig.lift_go(stop, 45.0)
+        rig.lift_permit(False)
+        rig.wait_permit_state(False, 3.0, "permit withdrawn")
+        log.require(arrived, f"{label}: the lift did not arrive")
+        state = rig.get(emulator)
+        log.quantity(f"{label}_active_stop", state["active_stop"], "index", low=stop, high=stop,
+                     note="the stop the CTL-017 reports it is at, by its stop sensor")
+        log.quantity(f"{label}_hall_count", state["hall_count"], "counts")
+        log.quantity(f"{label}_gazebo_position", rig.lift_truth(), "m", low=LIFT_STOP_M[stop] - LIFT_STOP_TOLERANCE_M,
+                     high=LIFT_STOP_M[stop] + LIFT_STOP_TOLERANCE_M)
+        counts.setdefault(stop, state["hall_count"])
+    tolerance = lift_stops.pair_tolerance()
+    for (a, b), error in lift_stops.check_hall_counts(counts).items():
+        log.quantity(f"hall_count_error_{lift_stops.STOP_NAMES[a]}_to_{lift_stops.STOP_NAMES[b]}", error, "counts",
+                     low=-tolerance, high=tolerance,
+                     note=f"count difference minus {lift_stops.hall_delta(a, b):.1f} counts for {lift_stops.JOINT_POSITIONS_M[b] - lift_stops.JOINT_POSITIONS_M[a]:.3f} m "
+                          f"at {lift_stops.MM_PER_HALL} mm per count (TODO(Evans))")
+    log.quantity("hall_count_return_to_l1000_error", rig.get(emulator)["hall_count"] - counts[0], "counts", low=-tolerance, high=tolerance,
+                 note="the second visit to L1000 reads the same count: no drift over the four moves")
+
+    # --- a permit withdrawn while the lift moves (PB-LIFT-05 for the permit): halts, target dropped, no resume
+    expected = ref["lift_permit_withdrawn"]["expected"]
+    source = ref["lift_permit_withdrawn"]["source"]
+    stops0 = rig.get(emulator)["permit_stops"]
+    _lift_under_way(rig, log, 2, "permit_withdrawn")
+    rig.lift_permit(False)
+    halted = rig.wait(lambda: not rig.get(emulator)["drive_on"], 5.0, "lift halted", step=0.005)
+    rig.wait_permit_state(False, 3.0, "permit withdrawn")
+    rig.sleep_sim(1.5)
+    position = rig.lift_truth()
+    log.observed("permit_withdrawn_lift_halts", halted, "bool", expected["lift_halts"], source)
+    log.observed("permit_withdrawn_target_dropped", rig.get(emulator)["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool",
+                 expected["target_dropped"], source)
+    log.observed("permit_withdrawn_stops_counted", rig.get(emulator)["permit_stops"] - stops0, "events")
+    log.observed("permit_withdrawn_fault_bits", rig.get(emulator)["faults"], "bits", expected["fault_latched_bits"], source,
+                 note="the model halts without a fault; ctl017_faults: " + faults.ctl017_faults(rig.get(emulator)["faults"]))
+    rig.lift_permit(True)
+    rig.wait_permit_fresh_after_grant(3.0)
+    rig.sleep_sim(2.0)
+    log.observed("permit_withdrawn_moves_again_without_new_command", abs(rig.lift_truth() - position) > 0.003, "bool",
+                 expected["moves_again_without_new_command"], source)
+    _lift_back_to_l1000(rig, log, "permit_withdrawn")
+
+    # --- a stale permit before the command (PB-LIFT-04): frames that stop arriving count as no permit
+    expected = ref["lift_permit_stale"]["expected"]
+    source = ref["lift_permit_stale"]["source"]
+    rig.lift_permit(True)
+    rig.wait_permit_fresh_after_grant(3.0)
+    rig.publish("permit_silent", Bool(data=True), repeat=1)
+    rig.wait_permit_state(False, 3.0, "permit stale")
+    before = rig.lift_truth()
+    refusals = rig.get(emulator)["permit_refusals"]
+    rig.lift_command(1)
+    refused = rig.wait(lambda: rig.get(status)["cmd_result"] == LIFT_REFUSED and rig.get(emulator)["permit_refusals"] > refusals, 3.0,
+                       "refusal", step=0.02)
+    rig.sleep_sim(1.0)
+    log.observed("permit_stale_command_refused", refused, "bool", expected["command_refused"], source)
+    log.observed("permit_stale_lift_moved", abs(rig.lift_truth() - before) > 0.003, "bool", expected["lift_moves"], source)
+    rig.publish("permit_silent", Bool(data=False), repeat=1)
+    rig.wait_permit_state(True, 3.0, "permit fresh again")
+    rig.sleep_sim(1.5)
+    log.observed("permit_stale_moves_after_permit_returns_without_new_command", abs(rig.lift_truth() - before) > 0.003, "bool",
+                 expected["moves_after_permit_returns_without_new_command"], source)
+    rig.lift_permit(False)
+    rig.wait_permit_state(False, 3.0, "permit withdrawn")
+
+    # --- a stall while moving: F03, halted, the next move refused with the fault latched, recovered with a clear
+    expected = ref["lift_stall"]["expected"]
+    source = ref["lift_stall"]["source"]
+    _lift_under_way(rig, log, 2, "stall")
+    rig.publish("lift_inject", String(data="stall"), repeat=1)
+    faulted = rig.wait(lambda: rig.get(emulator)["faults"] != 0, 10.0, "stall fault", step=0.02)
+    rig.sleep_sim(0.5)
+    state = rig.get(emulator)
+    log.observed("stall_fault_raised", faulted, "bool", expected["fault_raised"], source, note="ctl017_faults: " + faults.ctl017_faults(state["faults"]))
+    log.observed("stall_fault_is_f03", bool(state["faults"] & (1 << 2)), "bool", expected["fault_is_f03"], source)
+    log.observed("stall_lift_halted", not state["drive_on"], "bool", expected["lift_halts"], source)
+    log.observed("stall_target_dropped", state["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
+    rig.publish("lift_inject", String(data="stall-clear"), repeat=1)
+    rig.lift_command(0)
+    rig.sleep_sim(0.5)
+    log.observed("stall_move_refused_with_fault_latched", rig.get(status)["cmd_result"] == LIFT_R_FAULT, "bool",
+                 expected["move_refused_while_latched"], source)
+    rig.lift_command(LIFT_CLEAR_FAULT)
+    cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
+    log.observed("stall_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
+    log.observed("stall_position_still_valid", rig.get(emulator)["position_mm"] is not None, "bool", expected["position_stays_valid"], source)
+    if cleared:
+        _lift_back_to_l1000(rig, log, "stall")
+    else:
+        rig.lift_permit(False)
+        rig.wait_permit_state(False, 3.0, "permit withdrawn")
+        raise Blocked("stall: the fault was not cleared by the clear command, later cases would start from a faulted lift")
+
+    # --- motor power removed while moving: the hardwired chain halts the lift without a fault; a new command is needed
+    expected = ref["lift_motor_power_loss"]["expected"]
+    source = ref["lift_motor_power_loss"]["source"]
+    _lift_under_way(rig, log, 2, "motor_power")
+    rig.publish("lift_inject", String(data="motor-power-off"), repeat=1)
+    halted = rig.wait(lambda: not rig.get(emulator)["drive_on"], 5.0, "lift halted", step=0.005)
+    rig.sleep_sim(1.0)
+    position = rig.lift_truth()
+    log.observed("motor_power_lift_halts", halted, "bool", expected["lift_halts"], source)
+    log.observed("motor_power_target_dropped", rig.get(emulator)["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
+    log.observed("motor_power_no_fault", rig.get(emulator)["faults"] == 0, "bool", expected["no_fault_latched"], source)
+    rig.publish("lift_inject", String(data="motor-power-on"), repeat=1)
+    rig.sleep_sim(2.0)
+    log.observed("motor_power_moves_again_without_new_command", abs(rig.lift_truth() - position) > 0.003, "bool",
+                 expected["moves_again_without_new_command"], source)
+    _lift_back_to_l1000(rig, log, "motor_power")
+
+    # --- the Hall supply lost while moving: F05, position invalid and not homed (PB-LIFT-03); the last case, the lift stays unhomed
+    expected = ref["lift_hall_supply_loss"]["expected"]
+    source = ref["lift_hall_supply_loss"]["source"]
+    _lift_under_way(rig, log, 2, "hall_supply")
+    rig.publish("lift_inject", String(data="hall-supply-off"), repeat=1)
+    faulted = rig.wait(lambda: rig.get(emulator)["faults"] != 0, 5.0, "Hall supply fault", step=0.02)
+    rig.sleep_sim(0.5)
+    state = rig.get(emulator)
+    log.observed("hall_supply_fault_raised", faulted, "bool", expected["fault_raised"], source, note="ctl017_faults: " + faults.ctl017_faults(state["faults"]))
+    log.observed("hall_supply_lift_halted", not state["drive_on"], "bool", expected["lift_halts"], source)
+    log.observed("hall_supply_position_reported", state["position_mm"] is not None, "bool", expected["position_reported"], source,
+                 note="a lift whose Hall supply is gone must not report a height (PB-LIFT-03)")
+    position = rig.lift_truth()
+    rig.publish("lift_inject", String(data="hall-supply-on"), repeat=1)
+    rig.lift_command(LIFT_CLEAR_FAULT)
+    cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
+    rig.lift_command(0)
+    rig.sleep_sim(1.0)
+    log.observed("hall_supply_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
+    log.observed("hall_supply_move_refused_until_homed", rig.get(status)["cmd_result"] == LIFT_R_RECOVERY, "bool",
+                 expected["move_refused_until_homed"], source, note="the model refuses a move to a stop until the lift is homed again (R_RECOVERY)")
+    log.observed("hall_supply_lift_moved_after_refused_move", abs(rig.lift_truth() - position) > 0.003, "bool", expected["lift_moves"], source)
+    log.event("hall_supply: the lift is left unhomed on purpose, as the last case. Homing is not part of this scenario.")
+    rig.lift_permit(False)
+    rig.wait_permit_state(False, 3.0, "permit withdrawn")
+
+
 # ---------------------------------------------------------------- 3. both arms reach a shelf pose at two lift heights
 def _position_goal(group, link, xyz, tolerance, velocity_scale, plan_only=False):
     from geometry_msgs.msg import Pose
@@ -1455,6 +1649,7 @@ SCENARIOS = {
     "scn10_profile_report": (profile_report, False, {}),
     "scn16_lift_stops": (lift_stops, False, {}),
     "scn17_base_yaw": (base_yaw, False, {}),
+    "scn18_lift_faults": (lift_faults, True, {"arms": False}),
     "diag_grasp": (diag_grasp, False, {"moveit": True}),
     "diag_reach_return": (diag_reach_return, False, {"moveit": True}),
 }

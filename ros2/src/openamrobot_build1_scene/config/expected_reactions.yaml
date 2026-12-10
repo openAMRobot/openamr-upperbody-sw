@@ -32,3 +32,23 @@ reactions:
     fault: "Motor power of one arm is cut while it holds a pose (fault.estop_power_cut)"
     expected: {arm_falls_in_physics: true, driver_state_frozen: true, controllers_stay_active: true, motors_enabled_after_power_returns: false}
     source: "openamrobot_openarm_emulator README and test_sil_launch.py: the arms have no brakes, the driver never re-enables. Motor power-up state is assumed disabled"
+  lift_permit_withdrawn:
+    fault: "The lift permit is withdrawn (a false permit, not silence) while the lift moves to L1350"
+    expected: {lift_halts: true, target_dropped: true, fault_latched_bits: 0, moves_again_without_new_command: false}
+    source: "openamr-upperbody-fw docs/ctl017_permit_contract.md (proposal, PR #21): permit false at boot, withdrawn at once, never restored by itself; the move target is dropped. openamrobot_sil GazeboCtl017._check_drive halts and drops the target without a fault. Timing values are SIL test values"
+  lift_permit_stale:
+    fault: "The permit frames stop before a lift command, so the last permit is stale; the frames come back later"
+    expected: {command_refused: true, lift_moves: false, moves_after_permit_returns_without_new_command: false}
+    source: "Playbook PB-LIFT-04 (a stale permit is no permit) and docs/ctl017_permit_contract.md (PR #21). openamrobot_sil GazeboCtl017 refuses MOVE_TO_STOP without a fresh permit with the SIL refusal result. The freshness time is a SIL test value, open item #10"
+  lift_stall:
+    fault: "No Hall pulses arrive while the lift drives (inject stall)"
+    expected: {fault_raised: true, fault_is_f03: true, lift_halts: true, target_dropped: true, move_refused_while_latched: true, cleared_by_command: true, position_stays_valid: true}
+    source: "openamr-platform-fw can_sil/ctl017_emulator.py as vendored in openamrobot_sil: F03 on no Hall pulse for the stall time; a move with a fault latched returns R_FAULT; CLEAR_FAULT clears it when the cause is gone. The stall time and thresholds are emulator values, TODO(Evans)"
+  lift_motor_power_loss:
+    fault: "Motor power is removed while the lift moves (the hardwired chain opens)"
+    expected: {lift_halts: true, target_dropped: true, no_fault_latched: true, moves_again_without_new_command: false}
+    source: "openamr-platform-fw can_sil/ctl017_emulator.py: halt, keep counting, no fault. The model of a hardwired chain is an assumption, not a measurement. Not the safety reaction of the real lift"
+  lift_hall_supply_loss:
+    fault: "The Hall supply is lost while the lift moves"
+    expected: {fault_raised: true, lift_halts: true, position_reported: false, cleared_by_command: true, move_refused_until_homed: true, lift_moves: false}
+    source: "Playbook PB-LIFT-03 (no height before homing; a lift without a valid position reports none) and openamr-platform-fw can_sil/ctl017_emulator.py: F05 invalidates the position and homing, a move then returns R_RECOVERY. Emulator values, TODO(Evans)"
