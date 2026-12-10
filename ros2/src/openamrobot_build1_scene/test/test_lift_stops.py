@@ -106,7 +106,7 @@ def test_the_scenario_is_registered_with_its_test_timeout_and_workflow_group():
     text = source("openamrobot_build1_scene", "scenarios.py")
     assert '"scn18_lift_faults": (lift_faults, True, {"arms": False})' in text
     assert "scn18_lift_faults:" in source("CMakeLists.txt")
-    assert "test_scn18_lift_faults.py" in os.listdir(os.path.join(PACKAGE_DIR, "test")) or os.path.isfile(os.path.join(PACKAGE_DIR, "test", "test_scn18_lift_faults.py"))
+    assert os.path.isfile(os.path.join(PACKAGE_DIR, "test", "test_scn18_lift_faults.py"))
 
 
 def test_the_scenario_reports_without_judging_the_device_and_claims_no_safety_reaction():

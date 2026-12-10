@@ -189,7 +189,7 @@ def lift_permit(rig, log):
 
 
 # ---------------------------------------------------------------- 18. lift: Hall count at the stops and the fault cases (RC2-D03)
-LIFT_CLEAR_FAULT, LIFT_HOMING = -3, -2          # /sil/lift/command: the host client's codes (stm32_host_client_node.py)
+LIFT_CLEAR_FAULT = -3                           # /sil/lift/command: the host client's clear-fault code (stm32_host_client_node.py)
 LIFT_FAULT_TARGET_NONE = 0xFF                   # emulator_state target_stop with no target
 LIFT_R_FAULT, LIFT_R_RECOVERY = 3, 6            # cmd_result of a move refused with a fault latched / before homing (CTL-017 v1 table)
 
@@ -238,7 +238,7 @@ def lift_faults(rig, log):
     log.require(rig.get(emulator)["permit_gate"], "the permit gate of the CTL-017 emulator is off")
     log.require(rig.get(emulator)["position_mm"] is not None, "the lift position is not valid at the start (it is not homed)")
 
-    # --- the three stops by their Hall count (PB-LIFT-03: a position is reported only when it is valid)
+    # --- the three stops by their Hall count (the lift reports a position, so the start checks it is valid)
     counts = {}
     for stop in (0, 1, 2, 0):
         label = f"lift_stop_{lift_stops.STOP_NAMES[stop]}"
@@ -264,7 +264,7 @@ def lift_faults(rig, log):
     log.quantity("hall_count_return_to_l1000_error", rig.get(emulator)["hall_count"] - counts[0], "counts", low=-tolerance, high=tolerance,
                  note="the second visit to L1000 reads the same count: no drift over the four moves")
 
-    # --- a permit withdrawn while the lift moves (PB-LIFT-05 for the permit): halts, target dropped, no resume
+    # --- a permit withdrawn while the lift moves: halts, target dropped, no resume (the permit counterpart of scn05's frame loss)
     expected = ref["lift_permit_withdrawn"]["expected"]
     source = ref["lift_permit_withdrawn"]["source"]
     stops0 = rig.get(emulator)["permit_stops"]
@@ -355,7 +355,7 @@ def lift_faults(rig, log):
                  expected["moves_again_without_new_command"], source)
     _lift_back_to_l1000(rig, log, "motor_power")
 
-    # --- the Hall supply lost while moving: F05, position invalid and not homed (PB-LIFT-03); the last case, the lift stays unhomed
+    # --- the Hall supply lost while moving: F05, position invalid and not homed (simulation counterpart of PB-LIFT-03); the last case, the lift stays unhomed
     expected = ref["lift_hall_supply_loss"]["expected"]
     source = ref["lift_hall_supply_loss"]["source"]
     _lift_under_way(rig, log, 2, "hall_supply")
@@ -366,7 +366,7 @@ def lift_faults(rig, log):
     log.observed("hall_supply_fault_raised", faulted, "bool", expected["fault_raised"], source, note="ctl017_faults: " + faults.ctl017_faults(state["faults"]))
     log.observed("hall_supply_lift_halted", not state["drive_on"], "bool", expected["lift_halts"], source)
     log.observed("hall_supply_position_reported", state["position_mm"] is not None, "bool", expected["position_reported"], source,
-                 note="a lift whose Hall supply is gone must not report a height (PB-LIFT-03)")
+                 note="a lift whose Hall supply is gone must not report a height (counterpart of PB-LIFT-03)")
     position = rig.lift_truth()
     rig.publish("lift_inject", String(data="hall-supply-on"), repeat=1)
     rig.lift_command(LIFT_CLEAR_FAULT)
