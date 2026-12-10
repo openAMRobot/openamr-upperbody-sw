@@ -494,6 +494,7 @@ jobs:
 
       - name: Verdict
         run: |
+          set +e  # Record the exit code for Result, including single-leg validation.
           expect=$([ "${BASELINE1_SEQUENCE}" = "strict" ] && echo 2 || echo 1)
           # One matching artifact is extracted straight into legs/, several into one directory each: --find takes
           # every directory holding a declaration.json (validation run 44465602026 read files as legs).
