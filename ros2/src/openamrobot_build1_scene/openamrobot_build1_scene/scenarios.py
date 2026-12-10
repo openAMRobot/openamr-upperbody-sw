@@ -194,8 +194,18 @@ LIFT_FAULT_TARGET_NONE = 0xFF                   # emulator_state target_stop wit
 LIFT_R_FAULT, LIFT_R_RECOVERY = 3, 6            # cmd_result of a move refused with a fault latched / before homing (CTL-017 v1 table)
 
 
+def _fault_names(rig, emulator="/sil/lift/emulator_state"):
+    return faults.ctl017_faults(rig.get(emulator)["faults"])
+
+
 def _lift_under_way(rig, log, stop, label, emulator="/sil/lift/emulator_state"):
-    """Permit on and fresh, move command to `stop`, wait until the lift is moving. Blocked below the CTL-017 model's Hall rate rule."""
+    """Permit on and fresh, move command to `stop`, wait until the lift is moving.
+    A fault latched before the command is a failed check, not a slow runner. Blocked only when the CTL-017 model raised a new
+    fault below its Hall rate rule."""
+    if rig.get(emulator)["faults"]:
+        text = f"{label}: a fault is still latched before the command ({_fault_names(rig)}); an earlier step left the lift faulted"
+        log.require(False, text)
+        raise ScenarioFailed(text)
     rig.lift_permit(True)
     log.require(rig.wait_permit_fresh_after_grant(3.0), f"{label}: the permit did not become fresh")
     sim0, wall0, start = rig.sim_time(), time.monotonic(), rig.lift_truth()
@@ -203,40 +213,47 @@ def _lift_under_way(rig, log, stop, label, emulator="/sil/lift/emulator_state"):
     moving = rig.wait(lambda: abs(rig.lift_truth() - start) > 0.02 and rig.get(emulator)["drive_on"], 20.0,
                       f"{label}: lift under way", step=0.02)
     factor = (rig.sim_time() - sim0) / max(1e-6, time.monotonic() - wall0)
-    if not moving and rig.get(emulator)["faults"] and factor < LIFT_MIN_RTF:
-        raise Blocked(f"{label}: the CTL-017 model faulted at real-time factor {factor:.2f}, below its Hall rate rule")
+    if not moving and rig.get(emulator)["faults"]:
+        text = f"{label}: the lift did not start and the CTL-017 model raised {_fault_names(rig)} at real-time factor {factor:.2f}"
+        if factor < LIFT_MIN_RTF:
+            raise Blocked(text + ", below its Hall rate rule")
+        log.require(False, text)
     log.require(moving, f"{label}: the lift did not start")
     return moving
 
 
 def _lift_back_to_l1000(rig, log, label):
-    """Permit on, move to L1000, permit off. A fault case ends here so the next one starts from the same place."""
+    """Permit on, move to L1000, permit off. A case that leaves the Hall count intact ends here so the next one starts from the same place."""
     rig.lift_permit(True)
     rig.wait_permit_fresh_after_grant(3.0)
     arrived = rig.lift_go(0, 45.0)
     rig.lift_permit(False)
     rig.wait_permit_state(False, 3.0, "permit withdrawn")
-    log.require(arrived, f"{label}: the lift did not return to L1000")
+    log.require(arrived, f"{label}: the lift did not return to L1000 (CTL-017 faults: {_fault_names(rig)})")
     return arrived
 
 
-def lift_faults(rig, log):
-    """RC2-D03 part 1: the three indexed stops by their Hall count, and the lift fault cases, in the CTL-017 emulator over CAN3.
-
-    Hall count: the count read at L1000, L1175 and L1350 differs by the model's counts for 175 mm (the pitch is a TODO(Evans) value,
-    open item #10) and the emulator reports the indexed stop it is at. Fault cases: a permit withdrawn while the lift moves, a stale
-    permit before the command, a stall, motor power removed while moving, the Hall supply lost while moving. Each records what the
-    CTL-017 model does today next to the reference of config/expected_reactions.yaml. No real permit or fault reaction is claimed:
-    that is firmware (lane H). Simulation only."""
-    from std_msgs.msg import Bool, String
+def _lift_fault_start(rig, log):
+    """The reference, the emulator limits and the start state of the lift fault scenarios. -> (reference, lift_stops)."""
     from openamrobot_build1_scene import lift_stops
-    ref = reference()
-    emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
+    emulator = "/sil/lift/emulator_state"
     limits(rig, log, "The CTL-017 emulator models a proposal. The permit COB-ID, period, timeout and refusal code are SIL test values.",
            f"Hall pitch {lift_stops.MM_PER_HALL} mm per count and the stop sensor positions {lift_stops.SENSOR_POSITIONS_MM} mm are "
            "emulator values marked TODO(Evans). They are not measurements of the column.")
     log.require(rig.get(emulator)["permit_gate"], "the permit gate of the CTL-017 emulator is off")
     log.require(rig.get(emulator)["position_mm"] is not None, "the lift position is not valid at the start (it is not homed)")
+    return reference(), lift_stops
+
+
+def lift_faults(rig, log):
+    """RC2-D03 part 1: the three indexed stops by their Hall count, and the lift fault cases that leave the Hall count intact, in
+    the CTL-017 emulator over CAN3: a permit withdrawn while the lift moves, a stale permit before the command, motor power
+    removed while moving. The two cases that corrupt the count or the homing (a stall, the Hall supply lost) have a launch each:
+    lift_stall and lift_hall_supply. Each records what the CTL-017 model does today next to the reference of
+    config/expected_reactions.yaml. No real permit or fault reaction is claimed: that is firmware (lane H). Simulation only."""
+    from std_msgs.msg import Bool, String
+    ref, lift_stops = _lift_fault_start(rig, log)
+    emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
 
     # --- the three stops by their Hall count (the lift reports a position, so the start checks it is valid)
     counts = {}
@@ -310,34 +327,6 @@ def lift_faults(rig, log):
     rig.lift_permit(False)
     rig.wait_permit_state(False, 3.0, "permit withdrawn")
 
-    # --- a stall while moving: F03, halted, the next move refused with the fault latched, recovered with a clear
-    expected = ref["lift_stall"]["expected"]
-    source = ref["lift_stall"]["source"]
-    _lift_under_way(rig, log, 2, "stall")
-    rig.publish("lift_inject", String(data="stall"), repeat=1)
-    faulted = rig.wait(lambda: rig.get(emulator)["faults"] != 0, 10.0, "stall fault", step=0.02)
-    rig.sleep_sim(0.5)
-    state = rig.get(emulator)
-    log.observed("stall_fault_raised", faulted, "bool", expected["fault_raised"], source, note="ctl017_faults: " + faults.ctl017_faults(state["faults"]))
-    log.observed("stall_fault_is_f03", bool(state["faults"] & (1 << 2)), "bool", expected["fault_is_f03"], source)
-    log.observed("stall_lift_halted", not state["drive_on"], "bool", expected["lift_halts"], source)
-    log.observed("stall_target_dropped", state["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
-    rig.publish("lift_inject", String(data="stall-clear"), repeat=1)
-    rig.lift_command(0)
-    rig.sleep_sim(0.5)
-    log.observed("stall_move_refused_with_fault_latched", rig.get(status)["cmd_result"] == LIFT_R_FAULT, "bool",
-                 expected["move_refused_while_latched"], source)
-    rig.lift_command(LIFT_CLEAR_FAULT)
-    cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
-    log.observed("stall_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
-    log.observed("stall_position_still_valid", rig.get(emulator)["position_mm"] is not None, "bool", expected["position_stays_valid"], source)
-    if cleared:
-        _lift_back_to_l1000(rig, log, "stall")
-    else:
-        rig.lift_permit(False)
-        rig.wait_permit_state(False, 3.0, "permit withdrawn")
-        raise Blocked("stall: the fault was not cleared by the clear command, later cases would start from a faulted lift")
-
     # --- motor power removed while moving: the hardwired chain halts the lift without a fault; a new command is needed
     expected = ref["lift_motor_power_loss"]["expected"]
     source = ref["lift_motor_power_loss"]["source"]
@@ -354,6 +343,61 @@ def lift_faults(rig, log):
     log.observed("motor_power_moves_again_without_new_command", abs(rig.lift_truth() - position) > 0.003, "bool",
                  expected["moves_again_without_new_command"], source)
     _lift_back_to_l1000(rig, log, "motor_power")
+
+
+def lift_stall(rig, log):
+    """RC2-D03 part 1: a stall while the lift moves, in the CTL-017 emulator: F03, halted, target dropped, a move refused while the
+    fault is latched, the fault cleared by command, and how far the reported position is from the Gazebo position after it.
+    The stall leaves the Hall count short of the real travel, so the scenario makes no move afterwards. Simulation only; the
+    real fault reaction is firmware (lane H)."""
+    from std_msgs.msg import String
+    ref, lift_stops = _lift_fault_start(rig, log)
+    emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
+
+    # --- a stall while moving: F03, halted, the next move refused with the fault latched, recovered with a clear
+    expected = ref["lift_stall"]["expected"]
+    source = ref["lift_stall"]["source"]
+    _lift_under_way(rig, log, 2, "stall")
+    truth_at_inject = rig.lift_truth()
+    rig.publish("lift_inject", String(data="stall"), repeat=1)
+    faulted = rig.wait(lambda: rig.get(emulator)["faults"] != 0, 10.0, "stall fault", step=0.02)
+    rig.sleep_sim(0.5)
+    log.quantity("stall_travel_from_inject_to_half_second_after_fault", abs(rig.lift_truth() - truth_at_inject), "m",
+                 note="the lift moved this far in Gazebo while the model counted no Hall pulses")
+    state = rig.get(emulator)
+    log.observed("stall_fault_raised", faulted, "bool", expected["fault_raised"], source, note="ctl017_faults: " + faults.ctl017_faults(state["faults"]))
+    log.observed("stall_fault_is_f03", bool(state["faults"] & (1 << 2)), "bool", expected["fault_is_f03"], source)
+    log.observed("stall_lift_halted", not state["drive_on"], "bool", expected["lift_halts"], source)
+    log.observed("stall_target_dropped", state["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
+    rig.publish("lift_inject", String(data="stall-clear"), repeat=1)
+    rig.lift_command(0)
+    rig.sleep_sim(0.5)
+    log.observed("stall_move_refused_with_fault_latched", rig.get(status)["cmd_result"] == LIFT_R_FAULT, "bool",
+                 expected["move_refused_while_latched"], source)
+    rig.lift_command(LIFT_CLEAR_FAULT)
+    cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
+    log.observed("stall_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
+    log.observed("stall_position_still_valid", rig.get(emulator)["position_mm"] is not None, "bool", expected["position_stays_valid"], source)
+    rig.sleep_sim(1.0)
+    state = rig.get(emulator)
+    if state["position_mm"] is not None:
+        believed = (state["position_mm"] - lift_stops.SENSOR_POSITIONS_MM[0]) / 1000.0
+        log.quantity("stall_position_error_after_clear", believed - rig.lift_truth(), "m",
+                     note="the position the CTL-017 reports (from its Hall count) minus the Gazebo position, after the stall and the "
+                          "clear. The position stays valid; a value other than zero means the count missed travel")
+    log.event("stall: no move back to L1000 is made. The Hall count lost the travel of the stall, so a move to a stop starts from "
+              "a wrong position; homing is the recovery and is not part of this scenario.")
+    rig.lift_permit(False)
+    rig.wait_permit_state(False, 3.0, "permit withdrawn")
+
+
+def lift_hall_supply(rig, log):
+    """RC2-D03 part 1: the Hall supply lost while the lift moves, in the CTL-017 emulator: F05, halted, no position reported, a
+    move refused until the lift is homed again. The lift is left unhomed; homing is not part of this scenario. Simulation only;
+    the real fault reaction is firmware (lane H)."""
+    from std_msgs.msg import String
+    ref, lift_stops = _lift_fault_start(rig, log)
+    emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
 
     # --- the Hall supply lost while moving: F05, position invalid and not homed (simulation counterpart of PB-LIFT-03); the last case, the lift stays unhomed
     expected = ref["lift_hall_supply_loss"]["expected"]
@@ -377,7 +421,7 @@ def lift_faults(rig, log):
     log.observed("hall_supply_move_refused_until_homed", rig.get(status)["cmd_result"] == LIFT_R_RECOVERY, "bool",
                  expected["move_refused_until_homed"], source, note="the model refuses a move to a stop until the lift is homed again (R_RECOVERY)")
     log.observed("hall_supply_lift_moved_after_refused_move", abs(rig.lift_truth() - position) > 0.003, "bool", expected["lift_moves"], source)
-    log.event("hall_supply: the lift is left unhomed on purpose, as the last case. Homing is not part of this scenario.")
+    log.event("hall_supply: the lift is left unhomed on purpose. Homing is not part of this scenario.")
     rig.lift_permit(False)
     rig.wait_permit_state(False, 3.0, "permit withdrawn")
 
@@ -1650,6 +1694,8 @@ SCENARIOS = {
     "scn16_lift_stops": (lift_stops, False, {}),
     "scn17_base_yaw": (base_yaw, False, {}),
     "scn18_lift_faults": (lift_faults, True, {"arms": False}),
+    "scn19_lift_stall": (lift_stall, True, {"arms": False}),
+    "scn20_lift_hall_supply": (lift_hall_supply, True, {"arms": False}),
     "diag_grasp": (diag_grasp, False, {"moveit": True}),
     "diag_reach_return": (diag_reach_return, False, {"moveit": True}),
 }

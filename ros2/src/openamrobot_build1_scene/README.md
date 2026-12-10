@@ -207,7 +207,9 @@ is never PASS.
 | `scn15_grasp_fast` | `fast`, Bullet Featherstone | scenario 4 without devices |
 | `scn16_lift_fast` | `fast`, DART | the lift to stops 2, 0, 1, 2, 0 through `lift_controller`. Position on `/joint_states`; an action success without arrival fails |
 | `scn17_base_yaw_fast` | `fast`, DART | equal, then equal and opposite wheel speeds with the castors present. Ground truth yaw against r * (wR - wL) / track and `/odom`. Diagnosis: see `docs/build1_lift_and_base_diagnosis.md` |
-| `scn18_lift_faults` | `firmware_sil` | RC2-D03: the Hall count at L1000, L1175 and L1350; a permit withdrawn or stale; stall, motor power and Hall supply lost while the lift moves. What the CTL-017 model does today next to `config/expected_reactions.yaml`. Needs a real-time factor above about 0.55: BLOCKED below it |
+| `scn18_lift_faults` | `firmware_sil` | RC2-D03: the Hall count at L1000, L1175 and L1350; a permit withdrawn or stale; motor power removed while the lift moves. What the CTL-017 model does today next to `config/expected_reactions.yaml`. Needs a real-time factor above about 0.55: BLOCKED below it |
+| `scn19_lift_stall` | `firmware_sil` | RC2-D03: a stall while the lift moves (F03, halt, refused while latched, cleared by command) and how far the reported position is from Gazebo after it. No move afterwards |
+| `scn20_lift_hall_supply` | `firmware_sil` | RC2-D03: the Hall supply lost while the lift moves (F05, no position reported, no move before homing). The lift is left unhomed |
 
 Fault scenarios record observations. Next to each stands the entry of
 [`config/expected_reactions.yaml`](config/expected_reactions.yaml), a simulation-only reference. Those entries are

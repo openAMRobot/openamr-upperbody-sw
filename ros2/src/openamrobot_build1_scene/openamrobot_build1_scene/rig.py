@@ -774,7 +774,8 @@ def run(scenario_name, function, needs_devices=False, uses_base=False, **ready):
         else:
             result = "PASS"
     except Blocked as blocked:
-        result, reason = "BLOCKED", str(blocked)
+        from openamrobot_build1_scene.outcome import blocked_outcome
+        result, reason = blocked_outcome(log.failures, str(blocked))
     except ScenarioFailed as failed:
         reason = str(failed)
     except Exception as error:  # noqa: BLE001 - the log must say what broke

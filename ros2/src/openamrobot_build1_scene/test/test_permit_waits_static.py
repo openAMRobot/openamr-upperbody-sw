@@ -47,7 +47,7 @@ def test_every_permit_change_in_those_steps_is_followed_by_the_after_call_wait()
     assert "self.count(emulator) >= after + 2" in rig and "def wait_permit_state(" in rig
 
 
-LIFT_FAULT_FUNCTIONS = ("lift_faults", "_lift_under_way", "_lift_back_to_l1000")
+LIFT_FAULT_FUNCTIONS = ("lift_faults", "lift_stall", "lift_hall_supply", "_lift_under_way", "_lift_back_to_l1000")
 
 
 def _without_lift_faults(text):

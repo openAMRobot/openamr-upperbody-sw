@@ -79,41 +79,50 @@ def test_the_model_values_are_marked_as_evans_values():
     assert text.count("TODO(Evans)") >= 3 and "#10" in text and "Simulation only" in text
 
 
-def lift_faults_function():
+def lift_function(name):
     tree = ast.parse(source("openamrobot_build1_scene", "scenarios.py"))
-    return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "lift_faults")
+    return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
 
 
-def test_every_reference_key_the_scenario_reads_exists_and_every_one_is_read():
+LIFT_SCENARIOS = {"lift_faults": {"lift_permit_withdrawn", "lift_permit_stale", "lift_motor_power_loss"},
+                  "lift_stall": {"lift_stall"}, "lift_hall_supply": {"lift_hall_supply_loss"}}
+
+
+def test_every_reference_key_the_scenarios_read_exists_and_every_one_is_read():
     reactions = load_yaml("config", "expected_reactions.yaml")["reactions"]
-    current, reads = None, {}
-    for line in ast.unparse(lift_faults_function()).splitlines():
-        m = re.search(r"expected = ref\['(\w+)'\]\['expected'\]", line)
-        if m:
-            current = m.group(1)
-            reads.setdefault(current, set())
-        for key in re.findall(r"expected\['(\w+)'\]", line):
-            assert current, line
-            reads[current].add(key)
-    assert set(reads) == {"lift_permit_withdrawn", "lift_permit_stale", "lift_stall", "lift_motor_power_loss", "lift_hall_supply_loss"}
+    reads = {}
+    for function, names in LIFT_SCENARIOS.items():
+        current = None
+        for line in ast.unparse(lift_function(function)).splitlines():
+            m = re.search(r"expected = ref\['(\w+)'\]\['expected'\]", line)
+            if m:
+                current = m.group(1)
+                reads.setdefault(current, set())
+            for key in re.findall(r"expected\['(\w+)'\]", line):
+                assert current, line
+                reads[current].add(key)
+        assert {n for n in reads if n in names} == names, f"{function} reads {sorted(reads)}"
     for name, keys in reads.items():
         known = set(reactions[name]["expected"])
         assert keys <= known, (name, keys - known)
         assert known <= keys, f"{name}: reference keys the scenario never compares: {known - keys}"
+    assert set(reads) == {n for names in LIFT_SCENARIOS.values() for n in names}
 
 
 def test_the_scenario_is_registered_with_its_test_timeout_and_workflow_group():
     text = source("openamrobot_build1_scene", "scenarios.py")
-    assert '"scn18_lift_faults": (lift_faults, True, {"arms": False})' in text
-    assert "scn18_lift_faults:" in source("CMakeLists.txt")
-    assert os.path.isfile(os.path.join(PACKAGE_DIR, "test", "test_scn18_lift_faults.py"))
+    for number, name, function in (("18", "lift_faults", "lift_faults"), ("19", "lift_stall", "lift_stall"),
+                                   ("20", "lift_hall_supply", "lift_hall_supply")):
+        assert f'"scn{number}_{name}": ({function}, True, {{"arms": False}})' in text
+        assert f"scn{number}_{name}:" in source("CMakeLists.txt")
+        assert os.path.isfile(os.path.join(PACKAGE_DIR, "test", f"test_scn{number}_{name}.py"))
 
 
 def test_the_scenario_reports_without_judging_the_device_and_claims_no_safety_reaction():
-    function = ast.unparse(lift_faults_function())
-    doc = ast.get_docstring(lift_faults_function())
-    assert "Simulation only" in doc and "lane H" in doc
+    for name in LIFT_SCENARIOS:
+        doc = ast.get_docstring(lift_function(name))
+        assert "Simulation only" in doc and "lane H" in doc, name
+        assert "log.observed(" in ast.unparse(lift_function(name)), "fault reactions are recorded next to the reference, not asserted as limits"
     module = source("openamrobot_build1_scene", "scenarios.py")
     helper = module[module.index("def _lift_under_way("):module.index("def _lift_back_to_l1000(")]
     assert "raise Blocked" in helper and "LIFT_MIN_RTF" in helper, "a faulted CTL-017 model below its Hall rate rule is BLOCKED, never PASS or FAIL"
-    assert "log.observed(" in function, "fault reactions are recorded next to the reference, not asserted as limits"

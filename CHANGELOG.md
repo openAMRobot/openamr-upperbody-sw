@@ -7,10 +7,13 @@ All notable changes to this repository. Evidence for the description is static a
 
 ### Added (10 Dec 2026; PROPOSED, RC2-D03 part 1: lift stops by Hall count and lift fault cases; simulation only)
 
-- `scn18_lift_faults` (`scenarios.lift_faults`): the Hall count at L1000, L1175 and L1350 against the model pitch, and five
-  lift fault cases (permit withdrawn while moving, stale permit, stall, motor power removed, Hall supply lost) recorded next
-  to the new references of `config/expected_reactions.yaml`. Runs on `firmware_sil`; BLOCKED below the Hall rate rule of the
-  CTL-017 model. `lift_stops.py` holds the stop table and the Hall count arithmetic; `test_lift_stops.py` pins it to the SRDF,
+- `scn18_lift_faults` (`scenarios.lift_faults`): the Hall count at L1000, L1175 and L1350 against the model pitch, and three
+  lift fault cases (permit withdrawn while moving, stale permit, motor power removed) recorded next to the new references of
+  `config/expected_reactions.yaml`. `scn19_lift_stall` and `scn20_lift_hall_supply` run the stall and the Hall supply cases in
+  a launch each, because both leave the lift without a trustworthy position (first CI run: the move back after the stall
+  faulted F02). `scn19` also records the reported position against Gazebo after the stall. Runs on `firmware_sil`; BLOCKED
+  below the Hall rate rule of the CTL-017 model, and a run that recorded a failed check before a block now ends FAIL
+  (`outcome.py`). `lift_stops.py` holds the stop table and the Hall count arithmetic; `test_lift_stops.py` pins it to the SRDF,
   to `rig.LIFT_STOP_M` and to the reference keys the scenario reads. `test_permit_waits_static.py` also checks every permit
   change of the new scenario. The pitch, sensor positions and timing are emulator values (TODO(Evans), open item #10).
   `docs/build1_scene.md` has the coverage table of the lift cases.

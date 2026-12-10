@@ -219,15 +219,15 @@ decision. The permit and the fault reaction of the real lift are firmware (CTL-0
 | Permit withdrawn while moving: halt, target dropped, no resume | `scn18_lift_faults` | | halt, target, fault bits, motion after the permit returns |
 | Stale permit before the command is no permit | `scn18_lift_faults` | PB-LIFT-04 (simulation counterpart) | refusal, motion, motion after the permit returns |
 | Permit frames lost on CAN3 while moving | `scn05_bus_loss` | PB-LIFT-05 | halt, target, no resume |
-| Stall (no Hall pulses): F03, halt, refused while latched, cleared by command | `scn18_lift_faults` | | fault bits, command result, position validity |
+| Stall (no Hall pulses): F03, halt, refused while latched, cleared by command | `scn19_lift_stall` | | fault bits, command result, position validity, and the reported position against Gazebo after the clear (the count misses the travel of the stall) |
 | Motor power removed while moving: halt, no fault, no resume | `scn18_lift_faults` | | halt, target, fault bits, motion after power returns |
-| Hall supply lost while moving: F05, no height reported, no move before homing | `scn18_lift_faults` | PB-LIFT-03 (simulation counterpart) | fault bits, reported position, command result |
+| Hall supply lost while moving: F05, no height reported, no move before homing | `scn20_lift_hall_supply` | PB-LIFT-03 (simulation counterpart) | fault bits, reported position, command result |
 
 The Hall pitch, the stop sensor positions, the stall time, the permit freshness time and the refusal code are values of the
 CTL-017 emulator model, marked TODO(Evans) there. They are not measurements of the column. The rulings of open item #10 (Hall
 pins, counts per mm, direction, homing reference, permit freshness time, the three stops) replace them. The arm status that
 the guard reads from the arms (RC2-D04) is not part of part 1: until it exists the guard counts only the `park` pose as stowed.
-`scn18_lift_faults` ends with the lift unhomed on purpose; homing is not part of it. A scenario that meets the Hall rate rule
+The stall and the Hall supply cases have a launch each (`scn19`, `scn20`): both corrupt the count or the homing, and nothing after them can start from a known position. `scn20` ends with the lift unhomed on purpose; homing is not part of it. `scn19` makes no move after the stall. A scenario that meets the Hall rate rule
 of the model (real-time factor below about 0.55) reports BLOCKED, never PASS.
 
 ## Reality gaps this scene touches
