@@ -371,8 +371,8 @@ def lift_stall(rig, log):
     log.observed("stall_target_dropped", state["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
     rig.publish("lift_inject", String(data="stall-clear"), repeat=1)
     rig.lift_command(0)
-    rig.sleep_sim(0.5)
-    log.observed("stall_move_refused_with_fault_latched", rig.get(status)["cmd_result"] == LIFT_R_FAULT, "bool",
+    refused = rig.wait(lambda: rig.get(status)["cmd_result"] == LIFT_R_FAULT, 3.0, "move refused with the fault latched", step=0.02)
+    log.observed("stall_move_refused_with_fault_latched", refused, "bool",
                  expected["move_refused_while_latched"], source)
     rig.lift_command(LIFT_CLEAR_FAULT)
     cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
@@ -416,9 +416,10 @@ def lift_hall_supply(rig, log):
     rig.lift_command(LIFT_CLEAR_FAULT)
     cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
     rig.lift_command(0)
-    rig.sleep_sim(1.0)
+    refused = rig.wait(lambda: rig.get(status)["cmd_result"] == LIFT_R_RECOVERY, 3.0, "move refused until homed", step=0.02)
+    rig.sleep_sim(1.0)    # the lift must still not move after the refusal; the position check below reads this window
     log.observed("hall_supply_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
-    log.observed("hall_supply_move_refused_until_homed", rig.get(status)["cmd_result"] == LIFT_R_RECOVERY, "bool",
+    log.observed("hall_supply_move_refused_until_homed", refused, "bool",
                  expected["move_refused_until_homed"], source, note="the model refuses a move to a stop until the lift is homed again (R_RECOVERY)")
     log.observed("hall_supply_lift_moved_after_refused_move", abs(rig.lift_truth() - position) > 0.003, "bool", expected["lift_moves"], source)
     log.event("hall_supply: the lift is left unhomed on purpose. Homing is not part of this scenario.")
