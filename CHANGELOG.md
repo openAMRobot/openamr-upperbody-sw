@@ -36,6 +36,31 @@ All notable changes to this repository. Evidence for the description is static a
   setup-ros, as #119 does for main's workflows, so setup-ros no longer looks the version up through the unauthenticated GitHub API
   (the 404 that stopped the job on #69 and the pull requests stacked on it).
 
+### Added (4 Dec 2026; Gazebo parity: the model sdformat makes of the expansion)
+
+Base: the branch of pull request 69 at `4270e53`. Simulation only: no change to kinematics, masses, limits or friction.
+
+- **Gazebo parity.** `simulation/openamr_sim/gazebo_parity.py` converts the expansion with sdformat 14, as gz-sim does, and checks
+  topology after fixed-joint lumping, joint limits and dynamics, mimic, frames, lumped inertials, geometry, the friction of the
+  `<gazebo>` tags and the DiffDrive parameters against the expansion. `simulation/tests/test_gazebo_parity.py`: bp000 and bp050, 13
+  mutation tests, a round-trip test, and a positive control of the friction check at platform-sw `0741778`. The joints Gazebo commands
+  are the joints MuJoCo actuates, with the same kind of command (with a test that a changed interface fails).
+- **One parity table.** `simulation/tools/parity_report.py` prints Gazebo, MuJoCo and Isaac parity per parameter class from the test
+  evidence; Isaac is BLOCKED without a USD.
+- **Finding, not fixed here:** at the platform pin `8e7a454` no stated friction reaches Gazebo (default mu = mu2 = 1 on every robot
+  collision); strict xfail with the measurement. platform-sw #135 fixes the wheels and castors; base_link's `<surface>` is still on main.
+- **Gripper convention in each simulator.** `simulation/openamr_sim/gripper_convention.py` and `simulation/tests/test_gripper_convention.py`:
+  finger ranges, closed 0 and open at each hand's far limit, and the fingertip gap at both ends, in the URDF, MuJoCo and Gazebo (the
+  parity item "gripper convention" of plan r5); MuJoCo commands open and close each hand; four negative controls. The checks join the
+  Gazebo and MuJoCo columns of the parity table.
+- **Collision policy per backend.** `simulation/openamr_sim/collision_policy.py` and `simulation/tests/test_collision_policy.py` read
+  whether robot links collide with each other in the Gazebo SDF, the MuJoCo model and the Isaac import job; `parity_report.py` prints
+  it, marked as a declared difference when the backends disagree (MuJoCo once #111 applies the SRDF matrix; Gazebo and Isaac off).
+- **Camera fields of view.** `simulation/openamr_sim/camera_fov.py` and `simulation/tests/test_camera_fov.py`: Gazebo's camera sensor
+  against MuJoCo's cameras, printed by `parity_report.py` as the same or a declared difference (Mohamed's review of #100: the base
+  camera's datasheet angle against platform-sw #53's provisional sensor).
+- `simulators.yml` installs `ros-jazzy-sdformat-vendor` and records its version.
+
 ### Fixed (23 Nov 2026; PROPOSED, #137: no odometry before the first wheel speed sample; simulation only)
 
 - `base_state_adapter.py`, `odometry.wheel_sample_state`: without a first wheel speed sample the adapter publishes no `/odom`,
