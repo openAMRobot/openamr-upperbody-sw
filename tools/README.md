@@ -138,8 +138,11 @@ configuration of `bundle.yaml` (bp000 and bp050, each as `mock`, `gazebo` and `m
 removes the source comments, copies each `package://` mesh to `share/<package>/<path>`, and writes `bundle_lock.json` (source
 commits, xacro arguments, and path, size, sha256, licence and source of every file), `SHA256SUMS`, `NOTICE.md`, the licences and
 `README.md` (from `README.bundle.md`). A dirty checkout, a checkout off its pin, a mesh that is missing or matches no licence rule
-stops it. The zip is reproducible: sorted entries, fixed timestamps. No MJCF yet: the generator is not on main, and the build
-stops once `simulation/openamr_sim/mjcf.py` exists, so the bundle is wired to it before it is published without it.
+stops it. The zip is reproducible: sorted entries, fixed timestamps. No MJCF yet: main generates it with
+`simulation/tools/generate.py` (#69), and packing it into the bundle (with the openarm_mujoco pin of
+`simulation/sim_pins.yaml`) is a follow-up; `bundle.yaml` `mjcf` records why it is missing. Each URDF is recorded with
+its `config_id` (`print_config_id.py`), its file SHA-256 and its expansion SHA-256; a mock or gazebo URDF whose expansion
+is not the one in `simulation/digital_twin.lock.yaml` for the pinned platform-sw commit stops the build.
 `verify_bundle.py` (no ROS) checks that every referenced mesh is listed and every file's sha256 matches; its tests are
 `tests/test_model_bundle.py`. CI: `.github/workflows/model-bundle.yml` (manual run, `model-<version>` tags such as `model-2.0.0-rc.1` and `model-2.0.0`, checked by
 `model_bundle/release_tag.py`, and pull requests that

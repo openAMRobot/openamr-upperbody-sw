@@ -97,11 +97,6 @@ jobs:
           path: ws/src/upstream/openarm_description
           persist-credentials: false
 
-      - name: Tests of the bundle tools
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -m pytest -q -p no:cacheprovider ws/src/openamr-upperbody-sw/tools/tests/test_model_bundle.py
-
       - name: rosdep (description closure)
         working-directory: ws
         run: |
@@ -111,6 +106,13 @@ jobs:
           paths=$(colcon list --base-paths src --packages-up-to openamrobot_upperbody_description --paths-only)
           echo "$paths"
           rosdep install --rosdistro jazzy --from-paths $paths --ignore-src -y
+
+      - name: Tests of the bundle tools
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          python3 -m pytest -q -p no:cacheprovider ws/src/openamr-upperbody-sw/tools/tests/test_model_bundle.py
 
       - name: colcon build (description closure)
         working-directory: ws

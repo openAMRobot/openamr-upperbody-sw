@@ -13,6 +13,26 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import build_bundle as bb  # noqa: E402
 import verify_bundle as vb  # noqa: E402
 
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DESCRIPTION = "ros2/src/openamrobot_upperbody_description"
+
+
+def _print_config_id():
+    """The description's own print_config_id.py (C9 robot_configuration_hash), loaded from this checkout."""
+    import importlib.util
+    scripts = os.path.join(REPO, DESCRIPTION, "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    spec = importlib.util.spec_from_file_location("print_config_id", os.path.join(scripts, "print_config_id.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PCI = _print_config_id()
+ROW = {"column": "dold_v4_350", "base_plate": "bp000", "head_pitch": "hp30", "base_tilt": "bt10",
+       "arm_package": "openarm", "hardware_profile": "mock"}
+
 UPPER = "openamrobot_upperbody_description"
 BASE = "openamrobot_description"
 ARM = "openarm_description"
@@ -94,14 +114,18 @@ def world(tmp_path):
     def expand(xacro_file, args, wheel="wheel"):
         return URDF.format(xacro=xacro_file, wheel=wheel)
 
+    def config_id_of(text, args):
+        return PCI.config_id(text, {**ROW, **{k: v for k, v in args.items() if k in ROW}}, "test-revision", pins)
+
     def build(out, **overrides):
         conf = overrides.pop("config", config)
-        kw = {"resolve_share": shares.__getitem__, "expand": expand, "pins": pins, "readme_template": template}
+        kw = {"resolve_share": shares.__getitem__, "expand": expand, "pins": pins, "readme_template": template,
+              "config_id_of": config_id_of}
         kw.update(overrides)
         return bb.build(conf, "1.2.3", str(out), sources, **kw)
 
     return {"build": build, "config": config, "commits": commits, "sources": sources, "pins": pins, "tmp": tmp_path,
-            "expand": expand}
+            "expand": expand, "shares": shares, "config_id_of": config_id_of}
 
 
 def _lock(root):
@@ -312,3 +336,93 @@ def test_workflow_triggers_on_the_decided_tags_only():
         text = f.read()
     assert "tools/model_bundle/release_tag.py \"$REF_NAME\"" in text
     assert "startsWith(github.ref, 'refs/tags/model-')" in text
+
+
+# --- config_id and the digital-twin lock (model owner's review of 20 Nov 2026, item 1; lock of main, 12 Dec 2026) ---
+
+def test_stripping_comments_keeps_the_config_id(world):
+    """print_config_id hashes the C14N form with comments dropped: the bundle URDF has its expansion's config_id."""
+    raw = world["expand"]("/abs/build/path/combined_robot.xacro", {})
+    stripped = bb.strip_comments(raw, "package://x/urdf/combined_robot.xacro", "0" * 40)
+    assert raw != stripped and "Somebody decided" not in stripped
+    assert PCI.config_id(raw, ROW, "r", world["pins"]) == PCI.config_id(stripped, ROW, "r", world["pins"])
+    changed = stripped.replace('name="wheel"', 'name="wheel2"')
+    assert PCI.config_id(changed, ROW, "r", world["pins"]) != PCI.config_id(stripped, ROW, "r", world["pins"])
+
+
+def test_lock_records_config_id_and_sha256_per_urdf(world):
+    root = world["build"](world["tmp"] / "out")
+    for conf in _lock(root)["configurations"]:
+        assert vb.CONFIG_ID_RE.match(conf["config_id"])
+        assert conf["urdf_sha256"] == vb._sha256(os.path.join(root, conf["urdf"]))
+        with open(os.path.join(root, conf["urdf"])) as f:
+            assert world["config_id_of"](f.read(), conf["args"]) == conf["config_id"]
+        assert len(conf["expansion_sha256"]) == 64
+    assert vb.verify_dir(root) == []
+
+
+def test_verifier_catches_a_wrong_config_id_or_urdf_sha256(world):
+    root = world["build"](world["tmp"] / "out")
+    lock = _lock(root)
+    lock["configurations"][0]["config_id"] = "sha256:abc"
+    lock["configurations"][1]["urdf_sha256"] = "0" * 64
+    with open(os.path.join(root, vb.LOCK), "w") as f:
+        json.dump(lock, f)
+    problems = vb.verify_dir(root)
+    assert any("no config_id" in p for p in problems)
+    assert any("urdf_sha256 differs" in p for p in problems)
+
+
+def _twin(world, sha_by_profile):
+    return [{"source": "lock entry", "sha": "1" * 40, "platform_sw_pin": world["commits"]["openamr-platform-sw"],
+             "base_plate": "bp000", "hardware_profile": profile, "sha256": sha} for profile, sha in sha_by_profile.items()]
+
+
+def _expansion_sha(world):
+    shares = {pkg: path for pkg, path in world["shares"].items()}
+    return bb.normalised_expansion_sha256(world["expand"](os.path.join(shares[UPPER], "urdf", "combined_robot.xacro"), {}),
+                                          shares)
+
+
+def test_mock_and_gazebo_urdfs_must_match_the_digital_twin_lock(world):
+    config = {**world["config"], "configurations": [
+        {"id": "bp000-mock", "use": "t", "args": {"base_plate": "bp000", "hardware_profile": "mock"}},
+        {"id": "bp000-gazebo", "use": "t", "args": {"base_plate": "bp000", "hardware_profile": "gazebo"}},
+        {"id": "bp000-dynamics", "use": "t", "args": {"base_plate": "bp000", "hardware_profile": "mock", "sim_dynamics": "on"}}]}
+    sha = _expansion_sha(world)
+    root = world["build"](world["tmp"] / "ok", config=config, twin_lock=_twin(world, {"mock": sha, "gazebo": sha}))
+    verdicts = {c["id"]: c["lock"] for c in _lock(root)["configurations"]}
+    assert verdicts["bp000-mock"]["status"] == "matches" and verdicts["bp000-gazebo"]["sha256"] == sha
+    assert verdicts["bp000-dynamics"]["status"] == "not locked"
+    with pytest.raises(bb.BundleError, match="differs from simulation/digital_twin.lock.yaml"):
+        world["build"](world["tmp"] / "bad", config=config, twin_lock=_twin(world, {"mock": "f" * 64, "gazebo": sha}))
+    with pytest.raises(bb.BundleError, match="has no combined-model entry"):
+        world["build"](world["tmp"] / "none", config=config, twin_lock=_twin(world, {"mock": sha}))
+
+
+def test_expansion_hash_ignores_banner_and_package_paths(world):
+    shares = world["shares"]
+    a = bb.normalised_expansion_sha256(world["expand"]("/one/path/combined_robot.xacro", {}), shares)
+    b = bb.normalised_expansion_sha256(world["expand"]("/another/combined_robot.xacro", {}), shares)
+    assert a == b
+
+
+def test_real_bundle_config_states_why_mjcf_is_missing_and_uses_the_lock_pins():
+    """bundle.yaml no longer says the generator is not on main (#69 is merged), and the pins are those of the lock."""
+    import yaml
+    with open(os.path.join(REPO, "tools", "model_bundle", "bundle.yaml")) as f:
+        config = yaml.safe_load(f)
+    assert config["mjcf"]["included"] is False and "generate.py" in config["mjcf"]["reason"]
+    for path in ("tools/model_bundle/bundle.yaml", "tools/model_bundle/README.bundle.md", "tools/model_bundle/build_bundle.py",
+                 "tools/README.md"):
+        with open(os.path.join(REPO, path)) as f:
+            assert "not on main" not in f.read(), path
+    with open(os.path.join(REPO, DESCRIPTION, "config", "upstream_pins.yaml")) as f:
+        pins = yaml.safe_load(f)["pins"]
+    with open(os.path.join(REPO, "simulation", "digital_twin.lock.yaml")) as f:
+        lock = yaml.safe_load(f)
+    for name, upstream in lock["upstream"].items():
+        assert pins[name] == upstream["sha"], name
+    platform = {e["platform_sw_pin"] for e in lock["expansions"]["combined_model"]}
+    assert pins["openamr_platform_sw"] in platform
+

@@ -76,8 +76,9 @@ and the lift fall under gravity. For a controlled simulation build the repositor
 
 ### MuJoCo
 
-This bundle has no MJCF file (see above). The `*-dynamics` URDFs are the input meant for a MuJoCo export: they carry
-the joint damping and friction of the OpenArm joints. MuJoCo's own URDF import has not been tried with this model and is
+This bundle has no MJCF file (see above). The repository generates the MuJoCo model from the locked gazebo expansion
+with `simulation/tools/generate.py` at the commit named under Sources; that output is not part of this bundle yet. The
+`*-dynamics` URDFs carry the joint damping and friction of the OpenArm joints. MuJoCo's own URDF import has not been tried with this model and is
 not a supported path. The OpenArm visual meshes are COLLADA (`.dae`), which MuJoCo does not read natively.
 
 ## Limitations
@@ -90,6 +91,13 @@ These are known and open. Read them before you rely on a number.
 - **Masses and inertias are design values** from the mass ledger and data sheets. Nothing has been weighed.
 - **Joint damping and friction of the arms** come from the upstream OpenArm MuJoCo model. They are not measurements of a
   delivered arm. The rotor inertia (armature) is not in the URDF, because URDF has no element for it.
+- **Lift in the `*-gazebo` URDFs**: the lift has a position-only command interface. On Gazebo's DART engine the carriage
+  does not leave its lower limit (L1000) through it (openamr-upperbody-sw #75). The repository's Build 1 scene drives the
+  lift with force commands and a velocity PID instead; that mechanism is not in the description's gazebo profile yet.
+- **Base yaw in Gazebo (DART)**: with the arms in park, the base turned 4.0 to 4.1 % less than the wheel kinematics and
+  the odometry over-reported the turn by 4.2 % (openamr-upperbody-sw #75, Build 1 scene, platform-sw before 2ac4070).
+  The drive-wheel contact model is under investigation; the gap has not been re-measured at the platform commit of this
+  bundle.
 - **Lift limits** (800 N, 0.018 m/s) are the recorded design values for the DOLD Hexalift V4 column, not measured on
   the robot. The fallback column `tl3_400` has no supplier data and is not in this bundle.
 - **Vendor parts on the base are envelopes**: motors, castors, sensors, compute and battery are boxes, cylinders and

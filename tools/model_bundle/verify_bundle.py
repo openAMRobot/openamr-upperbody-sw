@@ -17,6 +17,7 @@ import zipfile
 
 LOCK = "bundle_lock.json"
 SUMS = "SHA256SUMS"
+CONFIG_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 MESH_RE = re.compile(r'filename="([^"]+)"')
 PLUGIN_FILENAME_RE = re.compile(r"^[A-Za-z0-9_\-]+$")   # gz plugin library names, e.g. gz-sim-imu-system
 ABSOLUTE_RE = re.compile(r'(?:filename|uri)="(?:file://|/)|(?<![A-Za-z0-9:.])/(?:home|tmp|opt|root|Users|__w|github)/')
@@ -70,6 +71,10 @@ def verify_dir(root):
             continue
         with open(urdf) as f:
             text = f.read()
+        if not CONFIG_ID_RE.match(str(conf.get("config_id", ""))):
+            problems.append(f"{conf['id']}: no config_id of the form sha256:<64 hex> in the lock")
+        if conf.get("urdf_sha256") != _sha256(urdf):
+            problems.append(f"{conf['id']}: urdf_sha256 differs from {conf['urdf']}")
         if ABSOLUTE_RE.search(text):
             problems.append(f"{conf['urdf']}: absolute file path in the model")
         referenced = set()
