@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT
+# Simulation-only reference for the fault scenarios.
+#
+# Each entry says what the emulated devices are documented to do. A scenario records what the stack does today and
+# whether that matches. These are EXPECTED BEHAVIOURS of emulators and of functional software. They are NOT certified
+# safety behaviour, not safety requirements and not evidence about the hardwired safety chain. Functional telemetry,
+# watchdogs and status displays are never safety evidence. No entry here is implemented by this package: the
+# reactions, where they exist, are inside the pinned emulators and Nav2.
+schema_version: 1
+reactions:
+  drive_bus_loss:
+    fault: "The STM32 role stops talking on CAN1 while the base drives"
+    expected: {drive_reports_link_lost: true, base_stops: true}
+    source: "openamrobot_sil ZLAC8015D emulator: object 2000h link-loss time, 250 ms in config/sil.yaml (D-24, proposed, not bench-validated). The emulator follows Manual 1.03 and CANopen Routine 1.08 as filed in platform-hw. The V4.2 package is still missing"
+  bms_bus_loss:
+    fault: "The BMS stops answering on CAN2"
+    expected: {poll_timeouts_rise: true}
+    source: "openamrobot_sil host test client counts unanswered polls. No reaction of the base is defined anywhere in scope. The BMS emulator follows a 2019 protocol copy"
+  aux_bus_loss:
+    fault: "The lift permit frames stop on CAN3 while the lift moves"
+    expected: {lift_halts: true, target_dropped: true, moves_again_without_new_command: false}
+    source: "openamr-platform-sw #141 docs/architecture/sil-topology.md section 3.1, permit gate rules. COB-ID, period and timeout are SIL test values"
+  arm_bus_loss:
+    fault: "The arm emulator stops answering on one arm bus (fault.can_loss)"
+    expected: {controllers_stay_active: true, driver_state_frozen: true}
+    source: "openamrobot_openarm_emulator README, driver behaviour recorded: read() and write() always return OK. The emulator has an assumed power-up state, assumed thresholds and assumed latency"
+  stale_sensors:
+    fault: "Every sensor topic stops arriving while Nav2 drives"
+    expected: {base_stops: true}
+    source: "Nav2 collision monitor, source_timeout 1.0 s in openamr-platform-sw nav2_params.yaml. A functional software reaction"
+  arm_power_cut:
+    fault: "Motor power of one arm is cut while it holds a pose (fault.estop_power_cut)"
+    expected: {arm_falls_in_physics: true, driver_state_frozen: true, controllers_stay_active: true, motors_enabled_after_power_returns: false}
+    source: "openamrobot_openarm_emulator README and test_sil_launch.py: the arms have no brakes, the driver never re-enables. Motor power-up state is assumed disabled"
+  lift_permit_withdrawn:
+    fault: "The lift permit is withdrawn (a false permit, not silence) while the lift moves to L1350"
+    expected: {lift_halts: true, target_dropped: true, fault_latched_bits: 0, moves_again_without_new_command: false}
+    source: "openamr-upperbody-fw docs/ctl017_permit_contract.md (proposal, PR #21): permit false at boot, withdrawn at once, never restored by itself; the move target is dropped. openamrobot_sil GazeboCtl017._check_drive halts and drops the target without a fault. Timing values are SIL test values"
+  lift_permit_stale:
+    fault: "The permit frames stop before a lift command, so the last permit is stale; the frames come back later"
+    expected: {command_refused: true, lift_moves: false, moves_after_permit_returns_without_new_command: false}
+    source: "Playbook PB-LIFT-04 (a stale permit is no permit) and docs/ctl017_permit_contract.md (PR #21). openamrobot_sil GazeboCtl017 refuses MOVE_TO_STOP without a fresh permit with the SIL refusal result. The freshness time is a SIL test value, open item #10"
+  lift_stall:
+    fault: "No Hall pulses arrive while the lift drives (inject stall)"
+    expected: {fault_raised: true, fault_is_f03: true, lift_halts: true, target_dropped: true, move_refused_while_latched: true, cleared_by_command: true, position_stays_valid: true}
+    source: "openamr-platform-fw can_sil/ctl017_emulator.py as vendored in openamrobot_sil: F03 on no Hall pulse for the stall time; a move with a fault latched returns R_FAULT; CLEAR_FAULT clears it when the cause is gone. The stall time and thresholds are emulator values, TODO(Evans)"
+  lift_motor_power_loss:
+    fault: "Motor power is removed while the lift moves (the hardwired chain opens)"
+    expected: {lift_halts: true, target_dropped: true, no_fault_latched: true, moves_again_without_new_command: false}
+    source: "openamr-platform-fw can_sil/ctl017_emulator.py: halt, keep counting, no fault. The model of a hardwired chain is an assumption, not a measurement. Not the safety reaction of the real lift"
+  lift_hall_supply_loss:
+    fault: "The Hall supply is lost while the lift moves"
+    expected: {fault_raised: true, lift_halts: true, position_reported: false, cleared_by_command: true, move_refused_until_homed: true, lift_moves: false}
+    source: "Playbook PB-LIFT-03 (no height before homing; a lift without a valid position reports none) and openamr-platform-fw can_sil/ctl017_emulator.py: F05 invalidates the position and homing, a move then returns R_RECOVERY. Emulator values, TODO(Evans)"
