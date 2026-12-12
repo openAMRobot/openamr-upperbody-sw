@@ -371,6 +371,7 @@ def lift_stall(rig, log):
     log.observed("stall_target_dropped", state["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
     rig.publish("lift_inject", String(data="stall-clear"), repeat=1)
     rig.lift_command(0)
+    # a value-only wait is safe: the previous cmd_result (the move) is a different value, so an old result cannot satisfy it
     refused = rig.wait(lambda: rig.get(status)["cmd_result"] == LIFT_R_FAULT, 3.0, "move refused with the fault latched", step=0.02)
     log.observed("stall_move_refused_with_fault_latched", refused, "bool",
                  expected["move_refused_while_latched"], source)
@@ -416,6 +417,7 @@ def lift_hall_supply(rig, log):
     rig.lift_command(LIFT_CLEAR_FAULT)
     cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
     rig.lift_command(0)
+    # a value-only wait is safe: the previous cmd_result (the clear) is a different value, so an old result cannot satisfy it
     refused = rig.wait(lambda: rig.get(status)["cmd_result"] == LIFT_R_RECOVERY, 3.0, "move refused until homed", step=0.02)
     rig.sleep_sim(1.0)    # the lift must still not move after the refusal; the position check below reads this window
     log.observed("hall_supply_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
