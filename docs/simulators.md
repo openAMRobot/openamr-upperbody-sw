@@ -62,7 +62,13 @@ source /opt/ros/jazzy/setup.bash
 ```bash
 python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r simulation/requirements.txt
 .venv/bin/pip install --require-hashes --no-deps --ignore-installed -r simulation/requirements-xacro.txt && export PATH="$PWD/.venv/bin:$PATH"
+export PYTHONPATH="$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))'):$PYTHONPATH"
 ```
+
+`python3 -m venv` needs the `python3-venv` package. The `PYTHONPATH` line matters on a machine with `ros-jazzy-xacro` installed: after
+sourcing ROS, Python finds that xacro first even though `.venv/bin/xacro` is first on `PATH`, and the generator stops with "BLOCKED: no
+lock entry" (xacro_package_version `2.1.1-1noble...`). The CI runner has no ROS xacro, so it does not need the line. Measured on a fresh
+clone on 6 Dec 2026: without the line exit 3, with it exit 0.
 
 ```bash
 .venv/bin/python simulation/tools/generate.py --isaac --platform-sw <platform-sw at the pin> --openarm-description <openarm_description at the pin> --openarm-mujoco <openarm_mujoco at the pin> --out build/sim
@@ -168,6 +174,81 @@ joints, types), limits, actuators and gains, damping, frictionloss, armature, mi
 every joint axis and anchor, camera frames, visual and collision geometry. 2922 checks per configuration, 0 failures locally.
 Ten mutation tests change one value each in the compiled model and must fail. The parity reference (the URDF forward kinematics) is
 itself checked against pinocchio's frame placements.
+
+### Gazebo: the model sdformat makes of the expansion
+
+Gazebo never reads the URDF itself: gz-sim passes the robot description to sdformat, which converts it to SDF. The Gazebo parity
+(`simulation/openamr_sim/gazebo_parity.py`, `simulation/tests/test_gazebo_parity.py`) runs that conversion with the Python bindings of
+sdformat 14 (`ros-jazzy-sdformat-vendor`, the library gz-sim 8 links) and compares the SDF with the expansion, with the same tolerances
+and the same report as the MuJoCo parity. Declared differences: sdformat lumps fixed joints (67 URDF links become 22 SDF links; the
+reference values are the lumped masses, centres of mass and inertias computed from the URDF with the parallel axis theorem), and a
+continuous joint becomes a revolute joint with infinite limits.
+
+Checked for bp000 and bp050: topology after lumping, joint types, parents and children, position, effort and velocity limits, damping,
+friction, mimic, link and joint frames and joint axes at the zero configuration, lumped inertials and the total mass, every collision and
+visual (type, size, mesh file and scale, position, rotation), the friction of the `<gazebo>` tags on the collisions of their link, and
+the DiffDrive wheel separation and radius against the wheel joints and the wheel collision. 957 checks per configuration: the 937
+structural checks pass, the 20 friction checks fail (below). Thirteen mutation tests change one value each in the SDF text and must fail, and the unchanged SDF text passes.
+
+Friction does not reach Gazebo at the platform pin `8e7a454` (a strict xfail with the measurement): every robot collision gets
+sdformat's default friction (mu = mu2 = 1, slip 0), because the expansion states friction as `<surface>` blocks, which sdformat copies
+under `<link>` where gz-sim never reads them. platform-sw #135 (`0741778`) writes wheel and castor friction as `mu1`/`mu2` tags; with
+that commit the drive wheel and castor values arrive (positive control in the tests). base_link's block (mu 0.2) is still a `<surface>`
+on platform-sw main `d60edbd`. The MuJoCo model already takes its friction from #135, so until the pin moves Gazebo and MuJoCo differ
+in friction.
+
+A Gazebo pass says Gazebo was given the stated numbers, not how its physics engine uses them (the benchmark scenarios compare behaviour).
+
+Control interfaces: the joints Gazebo commands (ros2_control command interfaces and the DiffDrive wheels) are the joints MuJoCo actuates,
+with the same kind of command (position for the arms, grippers and lift, velocity for the wheels); a test with one interface changed
+must fail. The control law differs on purpose: Gazebo's position interface is an ideal servo, MuJoCo's position actuator is the real
+driver's MIT law (table "What each backend models").
+
+### Gripper convention in each simulator
+
+Closed is 0 on both hands and open is each hand's own far limit (+0.7854 rad left, -0.7854 rad right), finger_joint2 following
+finger_joint1 (ADR-009 point 5, test M05). `simulation/openamr_sim/gripper_convention.py` ties the names to where the fingers are, in
+the model each simulator loads: the fingertip gap (smallest distance between the distal thirds of the two finger collision meshes, in
+the hand frame) with finger_joint1 at each end of its range, in the URDF, the compiled MuJoCo model and the SDF sdformat makes for Gazebo.
+`simulation/tests/test_gripper_convention.py`, bp000 and bp050 alike:
+
+| | URDF (reference) | Gazebo (SDF) | MuJoCo |
+|---|---|---|---|
+| finger_joint1 range | left [0, 0.7854], right [-0.7854, 0] | same | same; actuator control range the same |
+| gap at closed / open | 0.0825 mm / 133.093 mm | difference 0 m | difference 6.7e-9 m (float32 mesh vertices) |
+| commanded from `L1175_home`, 3 s | | | open: 0.7764 rad, 132.2 mm; closed: 0.0000 rad, 0.08 mm |
+
+The commanded open stops 9 mrad short of the limit: the gripper kp (5 N m/rad) holds 0.045 N m, the weight of both fingers in that pose.
+Negative controls: a range with one sign for both hands, a flipped finger axis (open gap 5.2 mm instead of 133 mm, in Gazebo and in
+MuJoCo) and a changed MuJoCo range each fail. One number sent to both hands raises nothing in MuJoCo: the right control range clamps
++0.7854 to 0 and the right hand stays closed, so only the gap shows it. Isaac: the URDF the import job reads gives the same ranges and
+gaps; the USD is BLOCKED without a GPU.
+
+### Collision policy: which robot links collide with each other
+
+The source of the policy is the SRDF's allowed collision matrix. `simulation/openamr_sim/collision_policy.py` reads what each backend's
+model does with it, and `parity_report.py` prints it per backend, marked as a declared difference when the backends disagree
+(`simulation/tests/test_collision_policy.py`, with a control per backend that flips its switch):
+
+- Gazebo: off. The expansion has no `<self_collide>`, and sdformat writes its default, false. Gazebo has one switch per model and a
+  bitmask per collision, but no per-pair list, so the SRDF's pairs cannot be carried over one to one.
+- Isaac Sim: off (the import job sets `self_collision` false). PhysX can filter pairs, so the SRDF's list could be applied after import;
+  that needs the GPU host.
+- MuJoCo: on (#111): 993 robot body pairs pass the contype/conaffinity filter and the 138 the SRDF disables are excluded. The report
+  prints this as a declared difference against Gazebo and Isaac. The cost in steps per second is in "Not verified" below (1 to 5 %).
+
+### Cameras: field of view in Gazebo and MuJoCo
+
+`simulation/openamr_sim/camera_fov.py` reads the camera sensors of the Gazebo SDF and the cameras of the MuJoCo model, and
+`parity_report.py` prints them (`simulation/tests/test_camera_fov.py`, with a control on each side). Gazebo has one camera sensor,
+`camera_sensor` on `camera_link` (platform-sw, provisional: #53): 1.047 rad horizontal at 640 x 480, so 46.82 degrees vertical. It pairs
+with MuJoCo's `base_camera`, which since #100 takes the Gemini 336L datasheet's 68 degrees vertical (94.36 horizontal at 1280 x 800):
+the report shows a declared difference until #53 updates the Gazebo sensor. (Before #100 MuJoCo took the sensor's angle and the
+report showed "same".) The head and wrist cameras have no Gazebo sensor; Isaac's import takes no sensors.
+
+One table for all backends: `simulation/tools/parity_report.py --evidence <SIM_EVIDENCE_DIR>` reads the parity evidence the tests write
+(and `check_usd.py --json` output for Isaac) and prints checks, failures and largest error per parameter class and backend. A backend
+without evidence is BLOCKED; Isaac is BLOCKED until a GPU machine has written the USD.
 
 ## Physics checks (MuJoCo only)
 
@@ -315,3 +396,5 @@ For CI, set the repository variable `ISAAC_GPU_RUNNER` to a GPU runner label; th
   self contact in the motion, is 1 to 5 % of the steps per second on one core (four runs of `simulation/tools/self_collision_speed.py`
   on a Ryzen 9 8940HX, 6 and 7 Dec 2026: ratios 0.954 to 0.994). Repeat it when the Gym adds contacts.
 - The anisotropic drive wheel friction of #135 cannot be represented; one coefficient (1.5) is used.
+- Gazebo parity reads the SDF sdformat produces, not gz-sim's entity components or the physics engine: an SDF value that
+  gz-physics ignores is not detected. Contact stiffness and damping (`kp`, `kd`) are not compared.
