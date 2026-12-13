@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 import json
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -42,6 +43,36 @@ def test_attribution_requires_the_station_signature(evidence, scenario, issue):
 ])
 def test_unrelated_or_unproven_failures_do_not_retry(evidence, kwargs):
     assert eligible_failure(*evidence(**kwargs)) is None
+
+
+@pytest.mark.parametrize(("nav_events", "case", "action_error", "expected"), [
+    (("start", "progress"), "scn07_cancel_resume", "", True),
+    (("start", "progress", "start"), "scn07_cancel_resume", "", False),
+    (("start", "progress"), "scn01_drive", "", False),
+    (("start", "progress"), "scn07_cancel_resume", "unrelated action error", False),
+])
+def test_ctest_fallback_uses_only_the_failed_station_goal(evidence, tmp_path, nav_events, case, action_error, expected):
+    results, logs = evidence(error_message=action_error)
+    testing = tmp_path / "Testing"
+    tag = "20261212-1635"
+    (testing / tag).mkdir(parents=True)
+    (testing / "TAG").write_text(f"{tag}\nExperimental\n", encoding="utf-8")
+    report = ET.Element("Site")
+    test = ET.SubElement(ET.SubElement(report, "Testing"), "Test", Status="failed")
+    ET.SubElement(test, "Name").text = f"test_{case}"
+    messages = {
+        "start": "[bt_navigator]: Begin navigating from current location (0.0, 0.0) to (2.0, 0.0)",
+        "progress": "[controller_server]: Failed to make progress",
+    }
+    output = [messages[event] for event in nav_events]
+    output.append("BUILD1 scn07_cancel_resume FAILED CHECK: the resumed drive ended with status 6")
+    ET.SubElement(ET.SubElement(ET.SubElement(test, "Results"), "Measurement"), "Value").text = "\n".join(output)
+    ET.ElementTree(report).write(testing / tag / "Test.xml", encoding="utf-8")
+    match = eligible_failure(results, logs, testing)
+    if expected:
+        assert match["progress_source"] == "ctest_launch_log"
+    else:
+        assert match is None
 
 
 def test_a_second_check_failure_in_the_scenario_disqualifies_it(evidence):

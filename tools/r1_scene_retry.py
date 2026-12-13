@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -34,7 +35,28 @@ def verify_pins(manifest, pins, upperbody_sha):
             raise SystemExit(f"{repo}: frozen manifest {locked}, scene uses {', '.join(actual)}")
 
 
-def eligible_failure(results, logs):
+def ctest_progress_failure(testing_dir, scenario, message):
+    """Use only the failing scenario's final navigation goal in the active CTest report."""
+    if testing_dir is None:
+        return False
+    try:
+        tag = re.match(r"^\d{8}-\d{4}(?=\n|$)", (testing_dir / "TAG").read_text(encoding="utf-8"))
+        if tag is None:
+            return False
+        report = ET.parse(testing_dir / tag.group(0) / "Test.xml")
+    except (OSError, ET.ParseError):
+        return False
+    for test in report.findall("./Testing/Test"):
+        if test.get("Status") != "failed" or test.findtext("Name") != f"test_{scenario}":
+            continue
+        output = test.findtext("./Results/Measurement/Value", "")
+        before_failure, check, _ = output.rpartition(f"BUILD1 {scenario} FAILED CHECK: {message}")
+        _, nav_start, station_output = before_failure.rpartition("[bt_navigator]: Begin navigating from current location")
+        return bool(check and nav_start and "[controller_server]: Failed to make progress" in station_output)
+    return False
+
+
+def eligible_failure(results, logs, ctest_testing_dir=None):
     cases = []
     for path in results.rglob("*.xml"):
         cases.extend(ET.parse(path).getroot().iter("testcase"))
@@ -57,13 +79,21 @@ def eligible_failure(results, logs):
         return None
     approach = data.get("station_approach") or {}
     error = approach.get("final_map_error_m")
-    progress_evidence = " ".join((approach.get("error_message") or "", *failed[0].itertext()))
-    if ("failed to make progress" not in progress_evidence.lower()
-            or approach.get("status") != 6 or approach.get("tree") != "navigate_to_station.xml"
+    if (approach.get("status") != 6 or approach.get("tree") != "navigate_to_station.xml"
             or type(error) not in (int, float) or not math.isfinite(error)
             or not 0 <= error <= MAX_STATION_ERROR_M):
         return None
-    return {"scenario": scenario, "issue": issue, "status": 6, "final_map_error_m": error}
+    progress = "failed to make progress"
+    action_error = approach.get("error_message") or ""
+    if progress in action_error.lower():
+        source = "station_approach.error_message"
+    elif progress in " ".join(failed[0].itertext()).lower():
+        source = "junit_failure"
+    elif not action_error.strip() and ctest_progress_failure(ctest_testing_dir, scenario, message):
+        source = "ctest_launch_log"
+    else:
+        return None
+    return {"scenario": scenario, "issue": issue, "status": 6, "final_map_error_m": error, "progress_source": source}
 
 
 def main():
@@ -77,13 +107,14 @@ def main():
     classify.add_argument("results", type=Path)
     classify.add_argument("logs", type=Path)
     classify.add_argument("receipt", type=Path)
+    classify.add_argument("--ctest-testing-dir", type=Path)
     args = parser.parse_args()
     if args.command == "verify-pins":
         verify_pins(args.manifest, args.pins, args.upperbody_sha)
         return
     match = None
     if os.environ.get("TEST_RC") == "1" and os.environ.get("COUNT_RC") == "1":
-        match = eligible_failure(args.results, args.logs)
+        match = eligible_failure(args.results, args.logs, args.ctest_testing_dir)
     receipt = {
         "retry": match is not None,
         "failure": match,
