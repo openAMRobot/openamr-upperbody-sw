@@ -14,14 +14,14 @@ pins:
     sha: "d1515b194a22a8801209453bd5f9646058838020"
     use: "read only: the actuator ledger. Not merged, nothing here reads it"
   platform_sw_main:
-    sha: "27fb05b1c4a7117418c53680aa70ec065a943e5a"
-    use: "checked out as openamr-platform-sw for the scene tests and arm diagnostics, the same commit as platform_sw_sil and PLATFORM_SW_SHA. rc.2 candidate: openamr-platform-sw 27fb05b (7 Dec 2026, Gemini 336L RGB-D base camera simulation #53). Earlier: rc.1 ddd20ab (26 Nov 2026, branch release/2.0.0-rc.1: 334e0ad plus documentation-only cleanup #210); d4efb5c (24 Nov 2026); c42a972; before that head of openamr-platform-sw #187, main f45b9cc (#90 command chain) merged into the Baseline 1 line at #182 c8b9e6f, one default tree per action"
+    sha: "19c62eb7dc374c442bcc93a541002bb460cce206"
+    use: "checked out as openamr-platform-sw for the scene tests and arm diagnostics, the same commit as platform_sw_sil and PLATFORM_SW_SHA. rc.2 candidate: main post-merge of #243 (0.411 calibration). Earlier: rc.1 ddd20ab (26 Nov 2026)"
   platform_sw_pr145:
     sha: "8c5bd52fcb534f54c67d6e1801d36be9e5c775fd"
     use: "provisional: only the package ros2/src/openamrobot_sil is checked out and built, and docs/architecture/sil-topology.md is followed. Contains #141 9913d87, #144 53a69e9 (late SDO reply fix) and main 69847ab"
   platform_sw_sil:
-    sha: "27fb05b1c4a7117418c53680aa70ec065a943e5a"
-    use: "the package ros2/src/openamrobot_sil and the platform packages of the mission. rc.2 candidate: 27fb05b (7 Dec 2026, #53 Gemini 336L RGB-D camera simulation), as platform_sw_main. Earlier: rc.1 ddd20ab (334e0ad plus documentation-only cleanup #210; 334e0ad is d4efb5c plus the #180 licence metadata)"
+    sha: "19c62eb7dc374c442bcc93a541002bb460cce206"
+    use: "the package ros2/src/openamrobot_sil and the platform packages of the mission. rc.2 candidate: main post-merge of #243 (0.411 calibration), as platform_sw_main. Earlier: rc.1 ddd20ab"
   platform_sw_pr139:
     sha: "69847ab7c9c6cd49b3022dc1a62f86c044ba10ff"
     use: "merged on platform main (squash): openamrobot_sil without Renode. Never merge #139 again"
