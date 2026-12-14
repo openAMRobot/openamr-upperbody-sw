@@ -378,14 +378,18 @@ def lift_stall(rig, log):
     rig.lift_command(LIFT_CLEAR_FAULT)
     cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
     log.observed("stall_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
-    log.observed("stall_position_still_valid", rig.get(emulator)["position_mm"] is not None, "bool", expected["position_stays_valid"], source)
+    position_valid = rig.get(emulator)["position_mm"] is not None
+    log.observed("stall_position_valid_after_clear", position_valid, "bool", expected["position_valid_after_stall"], source,
+                 note="firmware-owner rule: after a stall the position is not valid until a controlled re-reference")
+    log.expected_failure(not position_valid, "after a stall the reported position is marked not valid until a controlled re-reference (firmware-owner rule, 13 Dec 2026)", "#177")
     rig.sleep_sim(1.0)
     state = rig.get(emulator)
     if state["position_mm"] is not None:
         believed = (state["position_mm"] - lift_stops.SENSOR_POSITIONS_MM[0]) / 1000.0
         log.quantity("stall_position_error_after_clear", believed - rig.lift_truth(), "m",
                      note="the position the CTL-017 reports (from its Hall count) minus the Gazebo position, after the stall and the "
-                          "clear. The position stays valid; a value other than zero means the count missed travel")
+                          "clear. A value other than zero means the count missed travel; the firmware-owner rule is that the position is then not valid "
+                          "(position_valid=false) until a controlled re-reference")
     log.event("stall: no move back to L1000 is made. The Hall count lost the travel of the stall, so a move to a stop starts from "
               "a wrong position; homing is the recovery and is not part of this scenario.")
     rig.lift_permit(False)
