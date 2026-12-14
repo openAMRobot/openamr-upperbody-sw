@@ -84,9 +84,9 @@ env:
   # RC.1 PIN (25 Nov 2026): 334e0ad = openamr-platform-sw main, the frozen rc.1 candidate d4efb5c (Alex's GO,
   # main with #202 and #205) plus the #180 licence metadata (NOTICE.md, STATE.md, two package.xml licence tags).
   # Gates ran on 3b5ee9b with d4efb5c; the two platform trees differ only in those 4 metadata files.
-  # RC.2 FROZEN CANDIDATE PIN (12 Dec 2026): 19c62eb = openamr-platform-sw main head post-merge of #243
-  # (sil: effective track 0.411 m for the simulated plant, odometry calibration of the digital twin).
-  # This replaces rc.1 final pin ddd20ab (26 Nov 2026).
+  # RC.1 FINAL PIN (26 Nov 2026): ddd20ab = openamr-platform-sw branch release/2.0.0-rc.1, that is 334e0ad plus the
+  # documentation-only publication cleanup #210 (README.md, STATE.md, one file under docs/). Platform main is not
+  # used for rc.1: it contains #204, which is outside the candidate.
   PLATFORM_SW_SHA: 19c62eb7dc374c442bcc93a541002bb460cce206
   # openamrobot-interfaces main 50ed777: openamr_nav_msgs with StopState, which #167's node imports from 99ec17f on
   # (the same pin as openamr-platform-sw station-alignment-tests.yml).
