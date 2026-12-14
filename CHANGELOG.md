@@ -5,6 +5,14 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (14 Dec 2026; hardware rev23)
+
+- `combined_robot.xacro` declares `compute_variant` (default `A`) for the platform description's rev23 compute links
+  (openamr-platform-sw #246): `A` the Orin on the J401 carrier, `B` the Jetson AGX Thor Developer Kit with the DDR-240B-24 on the
+  lower panel LWP-01, never both. No launch file passes it. `test_rev23_compute_variant.py` (2 tests).
+- Not changed: the lift stop sensors and the flag rod stay. The rev22 to rev23 change note does not list them as removed, and the
+  three stop sensors are inputs of the lift controller CTL-017 (stop logic, owner decision needed).
+
 ### Changed (8 Dec 2026; finger collision, option A of #111)
 
 - **Finger collision from openarm_mujoco's convex pieces.** The generator loads the four collision pieces per finger (class
