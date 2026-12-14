@@ -5,6 +5,20 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Added (17 Nov 2026; public model bundle, built by CI)
+
+- **`tools/model_bundle/`**: `build_bundle.py` packs `openamrobot-2.0-model-<version>.zip`: six expanded URDFs (bp000 and bp050 as
+  `mock`, `gazebo` and `mock` with `sim_dynamics:=on`), the 30 meshes they reference under `share/<package>/`, `bundle_lock.json`
+  (source commits and the sha256, licence and source of every file), `SHA256SUMS`, `NOTICE.md`, licences and a README with loading
+  instructions for RViz and Gazebo and the known limitations. No MJCF in the bundle yet (main generates it, #69; packing it
+  is a follow-up). Each URDF carries its `config_id`, file SHA-256 and expansion SHA-256, checked against
+  `simulation/digital_twin.lock.yaml` (platform-sw 2ac4070). `verify_bundle.py` checks a bundle against its lock. Evidence
+  class static; not simulation, hardware or safety evidence.
+- **Workflow `model-bundle.yml`**: manual run, `model-<version>` tags such as `model-2.0.0-rc.1` and `model-2.0.0` (`release_tag.py` refuses any other name; zip attached to the tag's release as a draft, never published by the
+  workflow), and pull requests that touch the bundle tooling.
+- **Tests** `tools/tests/test_model_bundle.py` (15): every referenced mesh listed, every sha256 matching, and each failure the
+  verifier and the builder claim to catch, and the tag names the workflow accepts.
+
 ### Changed (8 Dec 2026; finger collision, option A of #111)
 
 - **Finger collision from openarm_mujoco's convex pieces.** The generator loads the four collision pieces per finger (class
