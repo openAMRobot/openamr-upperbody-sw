@@ -463,6 +463,11 @@ def park_arms(rig, log):
         log.require(rig.succeeded(status), f"the {side} arm did not reach the park pose by a joint command, status {status}")
         _require_park_motion(rig, log, side, start, f"{side}_park")
     rig.sleep_sim(1.0)
+    for side in ("left", "right"):
+        park = {f"openarm_{side}_joint{i}": value for i, value in enumerate(PARK, 1)}
+        per_joint = {name: abs(rig.physics_joint(name) - value) for name, value in park.items()}
+        log.quantity(f"park_arms_{side}_distance_from_park", max(per_joint.values()), "rad",
+                     note="measured after park_arms and 1 s settle; " + ", ".join(f"j{k[-1]}={v:.5f}" for k, v in per_joint.items()))
 
 
 def arms_reach(rig, log):
