@@ -79,3 +79,23 @@ def test_every_permit_change_of_the_lift_fault_scenario_is_followed_within_two_s
                 assert "wait_permit_state(" in following or "wait_permit_fresh_after_grant(" in following, \
                     f"{function.name} line {statement.lineno}: a permit change without the wait that reads only states after it"
     assert changes >= 10, "the check found too few permit changes: it no longer reads the scenario"
+
+
+WAITS = ("wait", "wait_permit_state", "wait_permit_fresh_after_grant")
+
+
+def test_no_wait_result_of_the_lift_fault_scenarios_is_discarded():
+    """A wait whose result is thrown away lets a later window start from an unknown state (review of cfa353b, Evans,
+    14 Dec 2026, point 2). Every wait in these functions is assigned, compared or passed to log.require."""
+    tree = ast.parse(_source("scenarios.py"))
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in LIFT_FAULT_FUNCTIONS]
+    discarded = [f"{function.name} line {node.lineno}" for function in functions for node in ast.walk(function)
+                 if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                 and isinstance(node.value.func, ast.Attribute) and node.value.func.attr in WAITS]
+    assert discarded == [], f"wait results thrown away: {discarded}"
+
+
+def test_the_discarded_wait_check_sees_a_discarded_wait():
+    text = "def lift_faults(rig, log):\n    rig.lift_permit(True)\n    rig.wait_permit_fresh_after_grant(3.0)\n"
+    node = ast.parse(text).body[0].body[1]
+    assert isinstance(node, ast.Expr) and node.value.func.attr in WAITS

@@ -104,14 +104,27 @@ class Log:
 
     def observed(self, name, value, unit="", expected=None, reference="", note=""):
         """Record what the stack does today in a fault case. `expected` is the simulation-only reference. It never
-        fails the scenario: the log says whether today's behaviour matches the reference."""
+        fails the scenario: the log says whether today's behaviour matches the reference. Use it for a value with no
+        reference, or for a row the model does not meet yet, together with `expected_failure` and its issue."""
+        return self._reaction("observed_today", "OBSERVED", name, value, unit, expected, reference, note)
+
+    def checked(self, name, value, unit="", expected=None, reference="", note=""):
+        """A fault reaction the pinned model meets today: recorded like `observed`, and a value other than the reference
+        fails the scenario. Simulation only: the reference is an emulator reference, not certified safety behaviour."""
+        if expected is None:
+            raise ValueError(f"{name}: a checked reaction needs its reference value")
+        self._reaction("checked", "CHECKED", name, value, unit, expected, reference, note)
+        self.require(value == expected, f"{name} = {value}, the reference expects {expected}")
+        return value
+
+    def _reaction(self, kind, label, name, value, unit, expected, reference, note):
         matches = None if expected is None else (value == expected)
         shown = round(value, 5) if isinstance(value, float) else value
-        self.data["quantities"].append({"name": name, "value": shown, "unit": unit, "kind": "observed_today",
+        self.data["quantities"].append({"name": name, "value": shown, "unit": unit, "kind": kind,
                                         "expected_reference": expected, "matches_reference": matches, "reference": reference,
                                         "note": note or "expected behaviour from a simulation-only reference, "
                                                         "not certified safety behaviour"})
-        print(f"BUILD1 {self.data['scenario']} OBSERVED {name} = {shown} {unit}"
+        print(f"BUILD1 {self.data['scenario']} {label} {name} = {shown} {unit}"
               + (f" (reference expects {expected}: {'matches' if matches else 'DIFFERS'})" if expected is not None else ""), flush=True)
         return value
 
@@ -515,7 +528,7 @@ class Rig:
 
     def lift_go(self, stop, sim_s=40.0):
         """Command the lift to a stop with the permit already granted. -> True when it arrived.
-        Raises Blocked when the CTL-017 model faulted and the real-time factor was below its Hall rate rule."""
+        A CTL-017 fault on the way is a result of the run, logged with its codes and the real-time factor, never BLOCKED."""
         sim0, wall0 = self.sim_time(), time.monotonic()
         self.lift_command(stop)
         arrived = self.wait(lambda: self.get("/sil/lift/status")["active_stop"] == stop

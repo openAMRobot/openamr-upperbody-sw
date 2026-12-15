@@ -170,6 +170,8 @@ are not synchronised.
 - A scenario waits in Gazebo time. Its wall limit is twenty times longer. A slow machine does not fail a check.
 - One device rule cannot hold on a slow machine: the CTL-017 model faults when the Hall rate falls below half
   of nominal, which is a real-time factor of about 0.5. A lift scenario that meets this reports BLOCKED, not FAIL.
+  `scn18` to `scn20` do not: every CTL-017 timer runs on the Gazebo clock since openamr-platform-sw #162, so a lift
+  fault there ends FAIL with its codes and the real-time factor.
 - `base_state_adapter` integrates wheel speeds over Gazebo time at local receipt. It does not use the pose of
   `/sil/base/odom`, which the host test client integrates on the host clock.
 
@@ -207,14 +209,16 @@ is never PASS.
 | `scn15_grasp_fast` | `fast`, Bullet Featherstone | scenario 4 without devices |
 | `scn16_lift_fast` | `fast`, DART | the lift to stops 2, 0, 1, 2, 0 through `lift_controller`. Position on `/joint_states`; an action success without arrival fails |
 | `scn17_base_yaw_fast` | `fast`, DART | equal, then equal and opposite wheel speeds with the castors present. Ground truth yaw against r * (wR - wL) / track and `/odom`. Diagnosis: see `docs/build1_lift_and_base_diagnosis.md` |
-| `scn18_lift_faults` | `firmware_sil` | RC2-D03: the Hall count at L1000, L1175 and L1350; a permit withdrawn or stale; motor power removed while the lift moves. What the CTL-017 model does today next to `config/expected_reactions.yaml`. Needs a real-time factor above about 0.55: BLOCKED below it |
-| `scn19_lift_stall` | `firmware_sil` | RC2-D03: a stall while the lift moves (F03, halt, refused while latched, cleared by command) and how far the reported position is from Gazebo after it. No move afterwards |
-| `scn20_lift_hall_supply` | `firmware_sil` | RC2-D03: the Hall supply lost while the lift moves (F05, no position reported, no move before homing). The lift is left unhomed |
+| `scn18_lift_faults` | `firmware_sil` | RC2-D03: the Hall count at L1000, L1175 and L1350; a permit withdrawn or stale; motor power removed while the lift moves. Each reaction is checked against `config/expected_reactions.yaml`: a mismatch fails the run. A lift fault at a low real-time factor ends FAIL with its codes, never BLOCKED |
+| `scn19_lift_stall` | `firmware_sil` | RC2-D03: a stall while the lift moves (F03, halt, latched until cleared, refused while latched, cleared by command, no motion or homing after the clear) and how far the reported position is from Gazebo after it. No move afterwards. Ends XFAIL (#177): the emulator still reports a valid position after the stall |
+| `scn20_lift_hall_supply` | `firmware_sil` | RC2-D03: the Hall supply lost while the lift moves (F05, no position reported, F05 latched until cleared, after the clear no position and not homed on `/sil/lift/status`, no move before homing). The lift is left unhomed |
 
 Fault scenarios record observations. Next to each stands the entry of
 [`config/expected_reactions.yaml`](config/expected_reactions.yaml), a simulation-only reference. Those entries are
 expected behaviour of emulators and of functional software. They are not certified safety behaviour. A difference
-between observation and reference is reported and does not fail the test.
+between observation and reference is reported and does not fail the test. The lift scenarios `scn18` to `scn20` are the
+exception: they check each lift reaction, and a difference fails the run, except a row the model does not meet yet, which
+is an expected failure with its issue (#177) and never a pass.
 
 Bus loss is injected with the hooks of the emulators and of the host test client. The interfaces stay up.
 Stale sensors are injected by stopping the process of the sensor bridge (`inject_stale_sensors.py`).

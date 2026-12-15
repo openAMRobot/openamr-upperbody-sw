@@ -118,11 +118,55 @@ def test_the_scenario_is_registered_with_its_test_timeout_and_workflow_group():
         assert os.path.isfile(os.path.join(PACKAGE_DIR, "test", f"test_scn{number}_{name}.py"))
 
 
-def test_the_scenario_reports_without_judging_the_device_and_claims_no_safety_reaction():
+XFAIL_KEYS = {"position_valid_after_stall"}     # rows the pinned model does not meet yet, each with log.expected_failure and its issue
+
+
+def _reaction_calls(function, method):
+    """-> the reference keys passed as `expected[...]` to log.<method>(...) in the scenario function."""
+    keys = []
+    for node in ast.walk(lift_function(function)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == method:
+            keys += re.findall(r"expected\['(\w+)'\]", ast.unparse(node))
+    return keys
+
+
+def test_the_scenario_claims_no_safety_reaction():
     for name in LIFT_SCENARIOS:
         doc = ast.get_docstring(lift_function(name))
         assert "Simulation only" in doc and "lane H" in doc, name
-        assert "log.observed(" in ast.unparse(lift_function(name)), "fault reactions are recorded next to the reference, not asserted as limits"
+
+
+def test_a_reaction_the_model_meets_today_fails_the_run_when_it_differs():
+    """Review of cfa353b (Evans, 14 Dec 2026): every row with a reference is a check (log.checked, a mismatch fails the
+    run). Only a row the model does not meet yet stays log.observed, and then with log.expected_failure and its issue."""
+    for name in LIFT_SCENARIOS:
+        checked, observed = _reaction_calls(name, "checked"), _reaction_calls(name, "observed")
+        assert checked, f"{name}: no reaction is checked"
+        assert set(observed) <= XFAIL_KEYS, f"{name}: reference rows that are only recorded: {set(observed) - XFAIL_KEYS}"
+    stall = ast.unparse(lift_function("lift_stall"))
+    assert stall.count("log.expected_failure(") == len(XFAIL_KEYS) and "'#177'" in stall
+
+
+def test_checked_fails_the_log_on_a_mismatch_and_passes_on_a_match(tmp_path, monkeypatch):
+    pytest.importorskip("rclpy", reason="rig.py imports rclpy; runs in the Build 1 scene CI")
+    monkeypatch.setenv("BUILD1_LOG_DIR", str(tmp_path))
+    from openamrobot_build1_scene.rig import Log
+    log = Log("test_checked")
+    log.checked("a_row", True, "bool", True, "reference")
+    assert log.failures == []
+    log.checked("b_row", True, "bool", False, "reference")
+    assert len(log.failures) == 1 and "b_row" in log.failures[0]
+    assert [q["kind"] for q in log.data["quantities"]] == ["checked", "checked"]
+    with pytest.raises(ValueError):
+        log.checked("c_row", True, "bool", None, "reference")
+
+
+def test_a_low_real_time_factor_never_turns_a_lift_fault_into_blocked():
+    """At the platform pin every CTL-017 timer runs on the Gazebo clock (#162), so a fault at a low real-time factor is a
+    result: FAIL with the fault codes, as lift_go reports it. Review of cfa353b, point 4."""
     module = source("openamrobot_build1_scene", "scenarios.py")
     helper = module[module.index("def _lift_under_way("):module.index("def _lift_back_to_l1000(")]
-    assert "raise Blocked" in helper and "LIFT_MIN_RTF" in helper, "a faulted CTL-017 model below its Hall rate rule is BLOCKED, never PASS or FAIL"
+    assert "Blocked" not in helper and "LIFT_MIN_RTF" not in helper
+    assert "raise ScenarioFailed" in helper
+    for name in LIFT_SCENARIOS:
+        assert "Blocked" not in ast.unparse(lift_function(name)), name
