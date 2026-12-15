@@ -5,15 +5,34 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (15 Dec 2026; PROPOSED, RC2-D03 part 1, review of `cfa353b`; simulation only)
+
+- `scn18` to `scn20` check each lift fault reaction against `config/expected_reactions.yaml` with the new `Log.checked`: a
+  mismatch fails the run. Only the position-validity row of `scn19` stays recorded, as an expected failure (#177).
+- Every permit and precondition wait of the three scenarios is checked; `scn18` waits for motor power back before its
+  no-resume window, and `scn20` waits for the Hall supply good before the clear. `test_permit_waits_static.py` fails on a
+  wait whose result is thrown away.
+- New checked rows: `scn19` F03 stays latched after the cause is gone, and no motion or homing after the clear; `scn20` the
+  fault is F05, F05 stays latched when the supply is good again, and after the clear `/sil/lift/status` reports no position
+  and not homed.
+- A lift that does not start, or faults on the way, at a low real-time factor ends FAIL with its fault codes, no longer
+  BLOCKED: every CTL-017 timer runs on the Gazebo clock at the platform pin (scn18 passed at about 0.47).
+- `docs/build1_scene.md`: the lift coverage table says which rows fail the run and lists the CTL-017 faults no scenario
+  covers.
+
+### Changed (14 Dec 2026; PROPOSED, RC2-D03 part 1; simulation only)
+
+- `scn19`: the reference is `position_valid_after_stall: false`, after the firmware owner's direction of 13 Dec. The
+  emulator still reports a position after the clear, so the scenario ends XFAIL (#177); an unexpected pass fails it.
+
 ### Added (10 Dec 2026; PROPOSED, RC2-D03 part 1: lift stops by Hall count and lift fault cases; simulation only)
 
 - `scn18_lift_faults` (`scenarios.lift_faults`): the Hall count at L1000, L1175 and L1350 against the model pitch, and three
   lift fault cases (permit withdrawn while moving, stale permit, motor power removed) recorded next to the new references of
   `config/expected_reactions.yaml`. `scn19_lift_stall` and `scn20_lift_hall_supply` run the stall and the Hall supply cases in
   a launch each, because both leave the lift without a trustworthy position (first CI run: the move back after the stall
-  faulted F02). `scn19` also records the reported position against Gazebo after the stall. Runs on `firmware_sil`; BLOCKED
-  below the Hall rate rule of the CTL-017 model, and a run that recorded a failed check before a block now ends FAIL
-  (`outcome.py`). `lift_stops.py` holds the stop table and the Hall count arithmetic; `test_lift_stops.py` pins it to the SRDF,
+  faulted F02). `scn19` also records the reported position against Gazebo after the stall. Runs on `firmware_sil`; a run
+  that recorded a failed check before a block now ends FAIL (`outcome.py`). `lift_stops.py` holds the stop table and the Hall count arithmetic; `test_lift_stops.py` pins it to the SRDF,
   to `rig.LIFT_STOP_M` and to the reference keys the scenario reads. `test_permit_waits_static.py` also checks every permit
   change of the new scenario. The pitch, sensor positions and timing are emulator values (TODO(Evans), open item #10).
   `docs/build1_scene.md` has the coverage table of the lift cases.
