@@ -118,7 +118,8 @@ def test_the_scenario_is_registered_with_its_test_timeout_and_workflow_group():
         assert os.path.isfile(os.path.join(PACKAGE_DIR, "test", f"test_scn{number}_{name}.py"))
 
 
-XFAIL_KEYS = {"position_valid_after_stall"}     # rows the pinned model does not meet yet, each with log.expected_failure and its issue
+XFAIL_KEYS = {"position_valid_after_stall", "position_command_refused_after_clear"}   # rows the pinned model does not meet yet, each with log.expected_failure and its issue
+XFAIL_ISSUE, XFAIL_FUNCTION = "#177", "lift_stall"
 
 
 def _reaction_calls(function, method):
@@ -170,3 +171,87 @@ def test_a_low_real_time_factor_never_turns_a_lift_fault_into_blocked():
     assert "raise ScenarioFailed" in helper
     for name in LIFT_SCENARIOS:
         assert "Blocked" not in ast.unparse(lift_function(name)), name
+
+
+# ------------------------------------------------------------------ the #177 expected failure is exactly as narrow as approved
+def _expected_failures(tree):
+    """-> [(function name, issue)] for every log.expected_failure(...) call in a module."""
+    out = []
+    for function in [n for n in tree.body if isinstance(n, ast.FunctionDef)]:
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "expected_failure":
+                issue = node.args[2]
+                out.append((function.name, issue.value if isinstance(issue, ast.Constant) else ast.unparse(issue)))
+    return out
+
+
+def test_the_177_xfail_covers_two_scn19_rows_and_nothing_else():
+    """Review of cfa353b (Evans, 14 Dec 2026), point 7. #177 covers the two firmware-owner rules of 13 Dec that the emulator does
+    not meet: no valid position after a stall, and a position command refused after the clear. Only in scn19; every other row of
+    the lift scenarios is checked."""
+    tree = ast.parse(source("openamrobot_build1_scene", "scenarios.py"))
+    calls = _expected_failures(tree)
+    assert [c for c in calls if c[1] == XFAIL_ISSUE] == [(XFAIL_FUNCTION, XFAIL_ISSUE)] * len(XFAIL_KEYS)
+    assert all(function not in LIFT_SCENARIOS for function, issue in calls if issue != XFAIL_ISSUE)
+    assert set(_reaction_calls(XFAIL_FUNCTION, "observed")) == XFAIL_KEYS
+    reactions = load_yaml("config", "expected_reactions.yaml")["reactions"]
+    assert {k: reactions["lift_stall"]["expected"][k] for k in XFAIL_KEYS} == {"position_valid_after_stall": False,
+                                                                              "position_command_refused_after_clear": True}
+    assert "#177" in reactions["lift_stall"]["source"] and "INVALIDATES_POSITION" in reactions["lift_stall"]["source"]
+
+
+def test_the_stall_reads_the_reported_position_on_the_host_side():
+    """Review of cfa353b, point 9: the position after the stall and the clear is the one the host reads (/sil/lift/status, TPDO1
+    F_POSITION_VALID), not the emulator's own state."""
+    for name in ("lift_stall", "lift_hall_supply"):
+        text = ast.unparse(lift_function(name))
+        assert "_host_position(rig)" in text, name
+        assert "rig.get(emulator)['position_mm']" not in text and "state['position_mm']" not in text, name
+
+
+# ------------------------------------------------------------------ the Hall count against the Gazebo travel, the stall travel and the windows
+def test_the_count_against_the_gazebo_travel():
+    one_stop = 175.0 / ls.MM_PER_HALL
+    assert ls.count_minus_travel(100, 100 + round(one_stop), 0.0, 0.175) == pytest.approx(0.0, abs=0.5)
+    assert ls.count_minus_travel(100, 100 + round(one_stop) - 26, 0.0, 0.175) == pytest.approx(-26.0, abs=0.5), "5.4 mm lost shows"
+    assert ls.COUNT_VS_TRAVEL_TOLERANCE * ls.MM_PER_HALL < ls.stall_travel_mm(), "the gate is tighter than one stall's loss"
+
+
+def test_the_stall_travel_is_speed_times_stall_time():
+    assert ls.stall_travel_mm() == pytest.approx(5.4)
+    assert ls.FULL_SPEED_MM_S == 18.0 and ls.STALL_MS == 300
+
+
+def test_the_no_resume_window_follows_the_permit_timing():
+    assert ls.no_resume_window_s(200, 50, 0.003) == pytest.approx(6 * 0.25 + 3.0 / 18.0)
+    assert ls.no_resume_window_s(400, 50, 0.003) > ls.no_resume_window_s(200, 50, 0.003)
+    assert ls.no_resume_window_s(200, 50, 0.003) > 0.2 + 0.05
+    with pytest.raises(ValueError):
+        ls.no_resume_window_s(0, 50, 0.003)
+
+
+def test_the_lift_scenarios_use_the_window_and_record_the_halt():
+    for name in LIFT_SCENARIOS:
+        text = ast.unparse(lift_function(name))
+        assert "rig.sleep_sim(window)" in text and "_halt_after(" in text, name
+        assert not re.search(r"rig\.sleep_sim\((1\.5|2\.0)\)", text), f"{name}: a fixed no-resume window is left"
+    assert "stop_from_hall(" in ast.unparse(lift_function("lift_faults"))
+    assert "count_minus_travel(" in ast.unparse(lift_function("lift_faults"))
+
+
+class _Model:
+    MM_PER_HALL, SENSOR_POS_MM, FULL_SPEED_MM_S = 0.2092, [5.0, 180.0, 355.0], 18.0
+    OD_V1 = [(0x2101, 19, "stall_ms", "UNSIGNED16", "rw", False, 300)]
+
+
+def test_the_model_check_names_each_difference():
+    assert ls.model_mismatches(_Model) == []
+    other = type("Other", (_Model,), {"MM_PER_HALL": 0.25, "OD_V1": [(0x2101, 19, "stall_ms", "UNSIGNED16", "rw", False, 250)]})
+    differs = ls.model_mismatches(other)
+    assert len(differs) == 2 and differs[0].startswith("MM_PER_HALL") and differs[1].startswith("stall_ms")
+
+
+def test_the_table_is_the_installed_model():
+    pytest.importorskip("can", reason="openamrobot_sil's CAN modules need python-can; runs in the Build 1 scene CI")
+    sil = pytest.importorskip("openamrobot_sil.can_sil", reason="openamrobot_sil is checked out in the Build 1 scene CI")
+    assert ls.model_mismatches(sil.ctl017_emulator) == []
