@@ -5,6 +5,21 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (15 Dec 2026; PROPOSED, RC2-D03 part 1, review of `cfa353b`, points 6 to 10; simulation only)
+
+- `scn18`: the Hall count difference between visits is checked against the Gazebo travel (within 2 counts), and the stop
+  the count says (`lift_stops.stop_from_hall`) against the stop. The lift fault scenarios check the pitch, sensor positions,
+  speed and stall time of `lift_stops.py` against the installed CTL-017 model before they start.
+- `scn19`: a position command after the clear is now recorded against the firmware owner's rule (refused until a
+  controlled re-reference) as a second expected failure (#177); the model accepts it today, so the scenario stops the lift
+  at once. `test_lift_stops.py` pins the #177 expected failure to these two `scn19` rows.
+- `scn19` and `scn20` read the reported position on the host side (`/sil/lift/status`, TPDO1 `F_POSITION_VALID` and
+  position), not from the emulator state.
+- The no-resume windows follow the permit timing of `openamrobot_sil` `config/sil.yaml` (1.67 s of Gazebo time at the SIL
+  values) instead of fixed 1.0 to 2.0 s. Halt latency and Gazebo travel after each event are recorded.
+- `faults.py`: the F02 label names the model's plausibility checks, and F05 has a label. The stall travel note says where
+  5.4 mm comes from (18 mm/s x 300 ms, both TODO(Evans)).
+
 ### Changed (15 Dec 2026; PROPOSED, RC2-D03 part 1, review of `cfa353b`; simulation only)
 
 - `scn18` to `scn20` check each lift fault reaction against `config/expected_reactions.yaml` with the new `Log.checked`: a

@@ -191,12 +191,13 @@ def lift_permit(rig, log):
 # ---------------------------------------------------------------- 18. lift: Hall count at the stops and the fault cases (RC2-D03)
 LIFT_CLEAR_FAULT = -3                           # /sil/lift/command: the host client's clear-fault code (stm32_host_client_node.py)
 LIFT_FAULT_TARGET_NONE = 0xFF                   # emulator_state target_stop with no target
-LIFT_R_FAULT, LIFT_R_RECOVERY = 3, 6            # cmd_result of a move refused with a fault latched / before homing (CTL-017 v1 table)
+LIFT_STOP_COMMAND = -1                          # /sil/lift/command: the host client's stop code (OP_STOP)
+LIFT_R_POS_INVALID, LIFT_R_FAULT, LIFT_R_RECOVERY = 2, 3, 6   # cmd_result of a move refused: no valid position / a fault latched / before homing (CTL-017 v1 table)
 LIFT_HOMING = 2                                 # CTL-017 state HOMING (vendored emulator: INIT, UNHOMED, HOMING, IDLE, ...)
 LIFT_F03, LIFT_F05 = 1 << 2, 1 << 4             # fault mask bits of F03 (stall) and F05 (Hall supply), bit n-1 of Fn
 # /sil/lift/status is what the host reads over CAN3: TPDO1 flags and TPDO2 inputs of the vendored ctl017_emulator.py
 # (openamr-platform-sw ddd20ab). F_RECOVERY is set while the lift is not homed.
-LIFT_F_MOTOR_POWER, LIFT_F_RECOVERY = 1 << 6, 1 << 7
+LIFT_F_POSITION_VALID, LIFT_F_FAULT, LIFT_F_MOTOR_POWER, LIFT_F_RECOVERY = 1 << 0, 1 << 5, 1 << 6, 1 << 7
 LIFT_IN_HALL_SUPPLY = 1 << 4
 LIFT_NO_MOTION_M = 0.003                        # Gazebo travel above this in a no-motion window counts as motion
 
@@ -240,16 +241,55 @@ def _lift_back_to_l1000(rig, log, label):
     return arrived
 
 
+def _permit_timing():
+    """-> (freshness time ms, keep-alive period ms) of the lift permit, from the openamrobot_sil config/sil.yaml the launch
+    starts the CTL-017 and the host client with (build1.launch.py). SIL test values, not proposals."""
+    from ament_index_python.packages import get_package_share_directory
+    with open(os.path.join(get_package_share_directory("openamrobot_sil"), "config", "sil.yaml"), encoding="utf-8") as f:
+        permit = yaml.safe_load(f)["lift"]["permit"]
+    return permit["timeout_ms"], permit["period_ms"]
+
+
+def _host_position(rig):
+    """-> (position valid, position in mm or None) as the host reads them over CAN3: TPDO1 flag F_POSITION_VALID and the
+    TPDO1 position (none when the CTL-017 sends 0xFFFF), on /sil/lift/status. Not the emulator's own state."""
+    status = rig.get("/sil/lift/status")
+    return bool(status["flags"] & LIFT_F_POSITION_VALID), status["position_mm"]
+
+
 def _lift_fault_start(rig, log):
-    """The reference, the emulator limits and the start state of the lift fault scenarios. -> (reference, lift_stops)."""
+    """The reference, the emulator limits and the start state of the lift fault scenarios.
+    -> (reference, lift_stops, the no-resume window in s of Gazebo time)."""
     from openamrobot_build1_scene import lift_stops
+    from openamrobot_sil.can_sil import ctl017_emulator
     emulator = "/sil/lift/emulator_state"
     limits(rig, log, "The CTL-017 emulator models a proposal. The permit COB-ID, period, timeout and refusal code are SIL test values.",
            f"Hall pitch {lift_stops.MM_PER_HALL} mm per count and the stop sensor positions {lift_stops.SENSOR_POSITIONS_MM} mm are "
            "emulator values marked TODO(Evans). They are not measurements of the column.")
+    differs = lift_stops.model_mismatches(ctl017_emulator)
+    log.require(not differs, "lift_stops.py and the installed CTL-017 model differ: " + "; ".join(differs))
     log.require(rig.get(emulator)["permit_gate"], "the permit gate of the CTL-017 emulator is off")
-    log.require(rig.get(emulator)["position_mm"] is not None, "the lift position is not valid at the start (it is not homed)")
-    return reference(), lift_stops
+    valid, position = _host_position(rig)
+    log.require(valid and position is not None, "the lift position is not valid at the start on /sil/lift/status (it is not homed)")
+    timeout_ms, period_ms = _permit_timing()
+    window = lift_stops.no_resume_window_s(timeout_ms, period_ms, LIFT_NO_MOTION_M)
+    log.quantity("no_resume_window", window, "s of Gazebo time",
+                 note=f"6 x (permit freshness {timeout_ms} ms + keep-alive period {period_ms} ms) + {LIFT_NO_MOTION_M * 1000:.0f} mm "
+                      f"at {lift_stops.FULL_SPEED_MM_S} mm/s; openamrobot_sil config/sil.yaml, SIL test values")
+    return reference(), lift_stops, window
+
+
+def _halt_after(rig, log, label, truth_at_event, t_event, emulator="/sil/lift/emulator_state", sim_s=5.0):
+    """Wait until the CTL-017 drive is off after an event at Gazebo time `t_event`. Records the halt latency and, once the
+    joint has settled, the Gazebo travel since the event. Recorded only. -> True when the drive went off in time."""
+    halted = rig.wait(lambda: not rig.get(emulator)["drive_on"], sim_s, f"{label}: lift halted", step=0.005)
+    if halted:
+        log.quantity(f"{label}_halt_latency", rig.sim_time() - t_event, "s of Gazebo time",
+                     note="from the event to the CTL-017 drive off, read at a 5 ms step")
+    rig.sleep_sim(0.5)
+    log.quantity(f"{label}_gazebo_travel_after_event", abs(rig.lift_truth() - truth_at_event), "m",
+                 note="Gazebo joint travel from the event until 0.5 s after the halt")
+    return halted
 
 
 def lift_faults(rig, log):
@@ -259,11 +299,11 @@ def lift_faults(rig, log):
     lift_stall and lift_hall_supply. Each reaction is checked against the reference of config/expected_reactions.yaml: a
     mismatch fails the run. No real permit or fault reaction is claimed: that is firmware (lane H). Simulation only."""
     from std_msgs.msg import Bool, String
-    ref, lift_stops = _lift_fault_start(rig, log)
+    ref, lift_stops, window = _lift_fault_start(rig, log)
     emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
 
     # --- the three stops by their Hall count (the lift reports a position, so the start checks it is valid)
-    counts = {}
+    counts, visits = {}, []
     for stop in (0, 1, 2, 0):
         label = f"lift_stop_{lift_stops.STOP_NAMES[stop]}"
         rig.lift_permit(True)
@@ -278,6 +318,18 @@ def lift_faults(rig, log):
         log.quantity(f"{label}_hall_count", state["hall_count"], "counts")
         log.quantity(f"{label}_gazebo_position", rig.lift_truth(), "m", low=LIFT_STOP_M[stop] - LIFT_STOP_TOLERANCE_M,
                      high=LIFT_STOP_M[stop] + LIFT_STOP_TOLERANCE_M)
+        truth = rig.lift_truth()
+        if visits:
+            # the count says which stop the lift is at, from the count read at the first visit to L1000
+            log.quantity(f"{label}_stop_from_hall_count", lift_stops.stop_from_hall(state["hall_count"], visits[0][1], 0),
+                         "index", low=stop, high=stop, note="lift_stops.stop_from_hall: a count between stops is no stop")
+            previous = visits[-1]
+            log.quantity(f"hall_count_minus_gazebo_travel_{lift_stops.STOP_NAMES[previous[0]]}_to_{lift_stops.STOP_NAMES[stop]}",
+                         lift_stops.count_minus_travel(previous[1], state["hall_count"], previous[2], truth), "counts",
+                         low=-lift_stops.COUNT_VS_TRAVEL_TOLERANCE, high=lift_stops.COUNT_VS_TRAVEL_TOLERANCE,
+                         note="the count difference minus the Gazebo travel at the model pitch: a lost or extra count shows here, "
+                              "not hidden by the arrival window")
+        visits.append((stop, state["hall_count"], truth))
         counts.setdefault(stop, state["hall_count"])
     tolerance = lift_stops.pair_tolerance()
     for (a, b), error in lift_stops.check_hall_counts(counts).items():
@@ -293,10 +345,10 @@ def lift_faults(rig, log):
     source = ref["lift_permit_withdrawn"]["source"]
     stops0 = rig.get(emulator)["permit_stops"]
     _lift_under_way(rig, log, 2, "permit_withdrawn")
+    t_event, truth_at_event = rig.sim_time(), rig.lift_truth()
     rig.lift_permit(False)
-    halted = rig.wait(lambda: not rig.get(emulator)["drive_on"], 5.0, "lift halted", step=0.005)
+    halted = _halt_after(rig, log, "permit_withdrawn", truth_at_event, t_event)
     log.require(rig.wait_permit_state(False, 3.0, "permit withdrawn"), "permit_withdrawn: the CTL-017 still held a fresh permit after the withdrawal")
-    rig.sleep_sim(1.5)
     position = rig.lift_truth()
     log.checked("permit_withdrawn_lift_halts", halted, "bool", expected["lift_halts"], source)
     log.checked("permit_withdrawn_target_dropped", rig.get(emulator)["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool",
@@ -306,7 +358,7 @@ def lift_faults(rig, log):
                 note="the model halts without a fault; ctl017_faults: " + faults.ctl017_faults(rig.get(emulator)["faults"]))
     rig.lift_permit(True)
     log.require(rig.wait_permit_fresh_after_grant(3.0), "permit_withdrawn: the permit did not become fresh again")
-    rig.sleep_sim(2.0)
+    rig.sleep_sim(window)
     log.checked("permit_withdrawn_moves_again_without_new_command", abs(rig.lift_truth() - position) > LIFT_NO_MOTION_M, "bool",
                 expected["moves_again_without_new_command"], source)
     _lift_back_to_l1000(rig, log, "permit_withdrawn")
@@ -323,12 +375,12 @@ def lift_faults(rig, log):
     rig.lift_command(1)
     refused = rig.wait(lambda: rig.get(status)["cmd_result"] == LIFT_REFUSED and rig.get(emulator)["permit_refusals"] > refusals, 3.0,
                        "refusal", step=0.02)
-    rig.sleep_sim(1.0)
+    rig.sleep_sim(window)
     log.checked("permit_stale_command_refused", refused, "bool", expected["command_refused"], source)
     log.checked("permit_stale_lift_moved", abs(rig.lift_truth() - before) > LIFT_NO_MOTION_M, "bool", expected["lift_moves"], source)
     rig.publish("permit_silent", Bool(data=False), repeat=1)
     log.require(rig.wait_permit_state(True, 3.0, "permit fresh again"), "permit_stale: the permit did not become fresh again when the frames returned")
-    rig.sleep_sim(1.5)
+    rig.sleep_sim(window)
     log.checked("permit_stale_moves_after_permit_returns_without_new_command", abs(rig.lift_truth() - before) > LIFT_NO_MOTION_M, "bool",
                 expected["moves_after_permit_returns_without_new_command"], source)
     rig.lift_permit(False)
@@ -338,11 +390,11 @@ def lift_faults(rig, log):
     expected = ref["lift_motor_power_loss"]["expected"]
     source = ref["lift_motor_power_loss"]["source"]
     _lift_under_way(rig, log, 2, "motor_power")
+    t_event, truth_at_event = rig.sim_time(), rig.lift_truth()
     rig.publish("lift_inject", String(data="motor-power-off"), repeat=1)
-    halted = rig.wait(lambda: not rig.get(emulator)["drive_on"], 5.0, "lift halted", step=0.005)
+    halted = _halt_after(rig, log, "motor_power", truth_at_event, t_event)
     log.require(rig.wait(lambda: not rig.get(status)["flags"] & LIFT_F_MOTOR_POWER, 3.0, "motor power off reported", step=0.02),
                 "motor_power: the CTL-017 did not report motor power off (TPDO1 F_MOTOR_POWER) after motor-power-off")
-    rig.sleep_sim(1.0)
     log.checked("motor_power_lift_halts", halted, "bool", expected["lift_halts"], source)
     log.checked("motor_power_target_dropped", rig.get(emulator)["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
     log.checked("motor_power_no_fault", rig.get(emulator)["faults"] == 0, "bool", expected["no_fault_latched"], source)
@@ -351,7 +403,7 @@ def lift_faults(rig, log):
     log.require(rig.wait(lambda: rig.get(status)["flags"] & LIFT_F_MOTOR_POWER, 3.0, "motor power back", step=0.02),
                 "motor_power: the CTL-017 did not report motor power back (TPDO1 F_MOTOR_POWER) after motor-power-on")
     position = rig.lift_truth()
-    rig.sleep_sim(2.0)
+    rig.sleep_sim(window)
     log.checked("motor_power_moves_again_without_new_command", abs(rig.lift_truth() - position) > LIFT_NO_MOTION_M, "bool",
                 expected["moves_again_without_new_command"], source)
     _lift_back_to_l1000(rig, log, "motor_power")
@@ -360,28 +412,31 @@ def lift_faults(rig, log):
 def lift_stall(rig, log):
     """RC2-D03 part 1: a stall while the lift moves, in the CTL-017 emulator: F03, halted, target dropped, F03 still latched after
     the cause is gone, a move refused while it is latched, the fault cleared by command, no motion and no homing after the clear,
-    and how far the reported position is from the Gazebo position after it. A mismatch on these fails the run. The firmware-owner
-    rule that the position is not valid after a stall is not met by the emulator yet: XFAIL (#177), never PASS. The stall leaves
-    the Hall count short of the real travel, so the scenario makes no move afterwards. Simulation only; the real fault reaction
-    is firmware (lane H)."""
+    and how far the reported position (host side, /sil/lift/status) is from the Gazebo position after it. A mismatch on these
+    fails the run. Two firmware-owner rules are not met by the emulator yet, each XFAIL (#177), never PASS: the position is not
+    valid after a stall, and a position command after the clear is refused until a controlled re-reference. The emulator
+    accepts that command today, so the scenario stops the lift at once; it makes no other move, because the stall left the Hall
+    count short of the real travel. Simulation only; the real fault reaction is firmware (lane H)."""
     from std_msgs.msg import String
-    ref, lift_stops = _lift_fault_start(rig, log)
+    ref, lift_stops, window = _lift_fault_start(rig, log)
     emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
 
     # --- a stall while moving: F03, halted, the next move refused with the fault latched, recovered with a clear
     expected = ref["lift_stall"]["expected"]
     source = ref["lift_stall"]["source"]
     _lift_under_way(rig, log, 2, "stall")
-    truth_at_inject = rig.lift_truth()
+    t_inject, truth_at_inject = rig.sim_time(), rig.lift_truth()
     rig.publish("lift_inject", String(data="stall"), repeat=1)
     faulted = rig.wait(lambda: rig.get(emulator)["faults"] != 0, 10.0, "stall fault", step=0.02)
-    rig.sleep_sim(0.5)
+    halted = _halt_after(rig, log, "stall", truth_at_inject, t_inject)
     log.quantity("stall_travel_from_inject_to_half_second_after_fault", abs(rig.lift_truth() - truth_at_inject), "m",
-                 note="the lift moved this far in Gazebo while the model counted no Hall pulses")
+                 note=f"the lift moved this far in Gazebo while the model counted no Hall pulses. The model allows "
+                      f"{lift_stops.stall_travel_mm():.1f} mm: {lift_stops.FULL_SPEED_MM_S} mm/s x stall time {lift_stops.STALL_MS} ms, "
+                      "both TODO(Evans) emulator values, plus the stopping travel")
     state = rig.get(emulator)
     log.checked("stall_fault_raised", faulted, "bool", expected["fault_raised"], source, note="ctl017_faults: " + faults.ctl017_faults(state["faults"]))
     log.checked("stall_fault_is_f03", bool(state["faults"] & LIFT_F03), "bool", expected["fault_is_f03"], source)
-    log.checked("stall_lift_halted", not state["drive_on"], "bool", expected["lift_halts"], source)
+    log.checked("stall_lift_halted", halted and not state["drive_on"], "bool", expected["lift_halts"], source)
     log.checked("stall_target_dropped", state["target_stop"] == LIFT_FAULT_TARGET_NONE, "bool", expected["target_dropped"], source)
     rig.publish("lift_inject", String(data="stall-clear"), repeat=1)
     rig.sleep_sim(1.0)    # the cause is gone; F03 must stay latched until CLEAR_FAULT, never clear by itself
@@ -396,22 +451,46 @@ def lift_stall(rig, log):
     rig.lift_command(LIFT_CLEAR_FAULT)
     cleared = rig.wait(lambda: rig.get(emulator)["faults"] == 0, 5.0, "fault cleared", step=0.05)
     log.checked("stall_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
-    position_valid = rig.get(emulator)["position_mm"] is not None
+    log.require(rig.wait(lambda: not rig.get(status)["flags"] & LIFT_F_FAULT, 3.0, "host sees the clear", step=0.02),
+                "stall: /sil/lift/status still shows F_FAULT after the clear")
+    position_valid, host_position_mm = _host_position(rig)
     log.observed("stall_position_valid_after_clear", position_valid, "bool", expected["position_valid_after_stall"], source,
-                 note="firmware-owner rule: after a stall the position is not valid until a controlled re-reference")
+                 note="read on /sil/lift/status, TPDO1 flag F_POSITION_VALID. Firmware-owner rule: after a stall the position "
+                      "is not valid until a controlled re-reference")
     log.expected_failure(not position_valid, "after a stall the reported position is marked not valid until a controlled re-reference (firmware-owner rule, 13 Dec 2026)", "#177")
-    rig.sleep_sim(2.0)    # the permit is still on: no automatic resume and no automatic rehome after the clear
+    rig.sleep_sim(window)    # the permit is still on: no automatic resume and no automatic rehome after the clear
     log.checked("stall_moves_after_clear", abs(rig.lift_truth() - truth_at_clear) > LIFT_NO_MOTION_M, "bool",
                 expected["moves_after_clear"], source)
     log.checked("stall_homing_started_after_clear", rig.get(status)["state"] == LIFT_HOMING, "bool",
                 expected["homing_started_after_clear"], source)
-    state = rig.get(emulator)
-    if state["position_mm"] is not None:
-        believed = (state["position_mm"] - lift_stops.SENSOR_POSITIONS_MM[0]) / 1000.0
+    _, host_position_mm = _host_position(rig)
+    if host_position_mm is not None:
+        believed = (host_position_mm - lift_stops.SENSOR_POSITIONS_MM[0]) / 1000.0
         log.quantity("stall_position_error_after_clear", believed - rig.lift_truth(), "m",
-                     note="the position the CTL-017 reports (from its Hall count) minus the Gazebo position, after the stall and the "
-                          "clear. A value other than zero means the count missed travel; the firmware-owner rule is that the position is then not valid "
-                          "(position_valid=false) until a controlled re-reference")
+                     note="the position the host reads on /sil/lift/status (TPDO1, 0.1 mm, from the CTL-017 Hall count) minus the "
+                          "Gazebo position, after the stall and the clear. A value other than zero means the count missed travel; the "
+                          "firmware-owner rule is that the position is then not valid (position_valid=false) until a controlled re-reference")
+
+    # --- a position command after the clear, before any re-reference: the firmware-owner rule refuses it (#177). The emulator
+    # accepts it today, so the scenario stops the lift at once and makes no other move.
+    log.require(rig.wait_permit_state(True, 3.0, "permit fresh before the move after the clear"),
+                "stall: the permit was not fresh before the position command after the clear, so a refusal would be the permit's")
+    refusals = (LIFT_R_POS_INVALID, LIFT_R_RECOVERY)
+    t_command, truth_at_command = rig.sim_time(), rig.lift_truth()
+    rig.lift_command(0)
+    # the previous cmd_result is the clear's R_OK, which is not a refusal, so an old result cannot satisfy this wait
+    answered = rig.wait(lambda: rig.get(emulator)["drive_on"] or rig.get(status)["cmd_result"] in refusals, 3.0,
+                        "position command after the clear answered", step=0.005)
+    started = rig.get(emulator)["drive_on"]
+    refused = answered and not started and rig.get(status)["cmd_result"] in refusals
+    if started:
+        rig.lift_command(LIFT_STOP_COMMAND)
+        log.require(_halt_after(rig, log, "stall_command_after_clear", truth_at_command, t_command),
+                    "stall: the lift did not halt after the stop command that followed the accepted position command")
+    log.observed("stall_move_refused_after_clear", refused, "bool", expected["position_command_refused_after_clear"], source,
+                 note=f"cmd_result {rig.get(status)['cmd_result']}; firmware-owner rule: refuse position commands after a stall until a "
+                      "controlled re-reference. A command the model accepted was stopped at once")
+    log.expected_failure(refused, "after a stall a position command is refused until a controlled re-reference (firmware-owner rule, 13 Dec 2026)", "#177")
     log.event("stall: no move back to L1000 is made. The Hall count lost the travel of the stall, so a move to a stop starts from "
               "a wrong position; homing is the recovery and is not part of this scenario.")
     rig.lift_permit(False)
@@ -424,22 +503,27 @@ def lift_hall_supply(rig, log):
     status, a move refused until the lift is homed again. A mismatch on these fails the run. The lift is left unhomed; homing is
     not part of this scenario. Simulation only; the real fault reaction is firmware (lane H)."""
     from std_msgs.msg import String
-    ref, lift_stops = _lift_fault_start(rig, log)
+    ref, lift_stops, window = _lift_fault_start(rig, log)
     emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
 
     # --- the Hall supply lost while moving: F05, position invalid and not homed (simulation counterpart of PB-LIFT-03); the last case, the lift stays unhomed
     expected = ref["lift_hall_supply_loss"]["expected"]
     source = ref["lift_hall_supply_loss"]["source"]
     _lift_under_way(rig, log, 2, "hall_supply")
+    t_event, truth_at_event = rig.sim_time(), rig.lift_truth()
     rig.publish("lift_inject", String(data="hall-supply-off"), repeat=1)
     faulted = rig.wait(lambda: rig.get(emulator)["faults"] != 0, 5.0, "Hall supply fault", step=0.02)
-    rig.sleep_sim(0.5)
+    halted = _halt_after(rig, log, "hall_supply", truth_at_event, t_event)
+    log.require(rig.wait(lambda: rig.get(status)["flags"] & LIFT_F_FAULT, 3.0, "host sees the fault", step=0.02),
+                "hall_supply: /sil/lift/status does not show F_FAULT after the Hall supply loss")
     state = rig.get(emulator)
     log.checked("hall_supply_fault_raised", faulted, "bool", expected["fault_raised"], source, note="ctl017_faults: " + faults.ctl017_faults(state["faults"]))
     log.checked("hall_supply_fault_is_f05", bool(state["faults"] & LIFT_F05), "bool", expected["fault_is_f05"], source)
-    log.checked("hall_supply_lift_halted", not state["drive_on"], "bool", expected["lift_halts"], source)
-    log.checked("hall_supply_position_reported", state["position_mm"] is not None, "bool", expected["position_reported"], source,
-                note="a lift whose Hall supply is gone must not report a height (counterpart of PB-LIFT-03)")
+    log.checked("hall_supply_lift_halted", halted and not state["drive_on"], "bool", expected["lift_halts"], source)
+    host_valid, host_position_mm = _host_position(rig)
+    log.checked("hall_supply_position_reported", host_valid or host_position_mm is not None, "bool", expected["position_reported"], source,
+                note="read on /sil/lift/status (TPDO1 F_POSITION_VALID and position). A lift whose Hall supply is gone must not "
+                     "report a height (counterpart of PB-LIFT-03)")
     position = rig.lift_truth()
     rig.publish("lift_inject", String(data="hall-supply-on"), repeat=1)
     # the clear is sent only once the host sees the Hall supply good again (TPDO2 inputs), so it cannot be refused for the supply
@@ -453,14 +537,14 @@ def lift_hall_supply(rig, log):
     log.checked("hall_supply_fault_cleared_by_command", cleared, "bool", expected["cleared_by_command"], source)
     rig.sleep_sim(0.5)    # the host status (TPDO1) after the clear
     after = rig.get(status)
-    log.checked("hall_supply_position_reported_after_clear", after["position_mm"] is not None, "bool",
-                expected["position_reported_after_clear"], source, note="read on /sil/lift/status, TPDO1 position (0xFFFF = none)")
+    log.checked("hall_supply_position_reported_after_clear", bool(after["flags"] & LIFT_F_POSITION_VALID) or after["position_mm"] is not None, "bool",
+                expected["position_reported_after_clear"], source, note="read on /sil/lift/status, TPDO1 F_POSITION_VALID and position (0xFFFF = none)")
     log.checked("hall_supply_homed_after_clear", not after["flags"] & LIFT_F_RECOVERY, "bool", expected["homed_after_clear"], source,
                 note="read on /sil/lift/status, TPDO1 flag F_RECOVERY (set while not homed)")
     rig.lift_command(0)
     # a value-only wait is safe: the previous cmd_result (the clear) is a different value, so an old result cannot satisfy it
     refused = rig.wait(lambda: rig.get(status)["cmd_result"] == LIFT_R_RECOVERY, 3.0, "move refused until homed", step=0.02)
-    rig.sleep_sim(1.0)    # the lift must still not move after the refusal; the position check below reads this window
+    rig.sleep_sim(window)    # the lift must still not move after the refusal; the position check below reads this window
     log.checked("hall_supply_move_refused_until_homed", refused, "bool",
                 expected["move_refused_until_homed"], source, note="the model refuses a move to a stop until the lift is homed again (R_RECOVERY)")
     log.checked("hall_supply_lift_moved_after_refused_move", abs(rig.lift_truth() - position) > LIFT_NO_MOTION_M, "bool", expected["lift_moves"], source)

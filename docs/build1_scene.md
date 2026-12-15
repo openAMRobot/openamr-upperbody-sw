@@ -215,23 +215,28 @@ decision. The permit and the fault reaction of the real lift are firmware (CTL-0
 | Lift stays inactive unless both arms are stowed and the base is stopped | `openamrobot_upperbody_control` lift guard, `test_lift_guard_logic.py`, `test_lift_guard_node.py` | | the guard decision and its exit outcome | yes (unit and node tests) |
 | Three stops L1000, L1175, L1350 reached with a permit (CTL-017 over CAN3) | `scn02_lift_permit`, `scn18_lift_faults` | | joint position in Gazebo and on `/joint_states`, against the 3 mm window | yes |
 | Three stops through `lift_controller` (profiles `fast` and `fine`, no CTL-017, no permit) | `scn16_lift_fast` | | joint position on `/joint_states`; an action success without arrival fails | yes |
-| The stop by its Hall count | `scn18_lift_faults`, `lift_stops.py`, `test_lift_stops.py` | | the Hall count at each stop, the count difference against the model pitch, the stop the CTL-017 reports | yes, but only as a consistency check: the model's count follows the Gazebo joint, so it is not evidence of Hall counting |
+| The stop by its Hall count | `scn18_lift_faults`, `lift_stops.py`, `test_lift_stops.py` | | the Hall count at each stop, the count difference against the Gazebo travel (within 2 counts, about 0.4 mm), the stop the count says (`stop_from_hall`), the count difference against the model pitch, the stop the CTL-017 reports; the pitch, sensor positions, speed and stall time are checked against the installed model at the start | yes, but only as a consistency check: the model's count follows the Gazebo joint, so it is not evidence of Hall counting. A count that loses or gains travel fails it |
 | A move without a permit is refused, nothing moves | `scn02_lift_permit` | | refusal result, motion below 3 mm | yes |
-| Permit withdrawn while moving: halt, target dropped, no fault, no resume | `scn18_lift_faults` | | halt, target, fault bits, motion after the permit returns | yes |
+| Permit withdrawn while moving: halt, target dropped, no fault, no resume | `scn18_lift_faults` | | halt, target, fault bits, motion after the permit returns; halt latency and Gazebo travel after the event (recorded) | yes |
 | Stale permit before the command is no permit | `scn18_lift_faults` | PB-LIFT-04 (simulation counterpart) | refusal, motion, motion after the permit returns | yes |
 | Permit frames lost on CAN3 while moving | `scn05_bus_loss` | PB-LIFT-05 | halt, target, no resume | no, recorded next to the reference (`faults` profile) |
-| Stall (no Hall pulses): F03, halt, F03 latched after the cause is gone, refused while latched, cleared by command, no motion and no homing after the clear | `scn19_lift_stall` | | fault bits, command result, motion and state after the clear, and the reported position against Gazebo after the clear (the count misses the travel of the stall) | yes; the position-validity row ends XFAIL (#177), never PASS. Not covered: a position command is refused after the clear until a controlled re-reference (#177) |
-| Motor power removed while moving: halt, no fault, no resume | `scn18_lift_faults` | | halt, target, fault bits, motion once the CTL-017 reports motor power back | yes |
-| Hall supply lost while moving: F05, no height reported, F05 latched until cleared, after the clear no position and not homed, no move before homing | `scn20_lift_hall_supply` | PB-LIFT-03 (simulation counterpart) | fault bits, reported position, host status after the clear (`/sil/lift/status`), command result | yes |
+| Stall (no Hall pulses): F03, halt, F03 latched after the cause is gone, refused while latched, cleared by command, no motion and no homing after the clear | `scn19_lift_stall` | | fault bits, command result, motion and state after the clear, and the position the host reads on `/sil/lift/status` (TPDO1) against Gazebo after the clear (the count misses the travel of the stall: up to 18 mm/s x 300 ms = 5.4 mm at the model values, both TODO(Evans)) | yes; two rows end XFAIL (#177), never PASS: the position is still valid after the stall, and a position command after the clear is accepted (the scenario stops the lift at once). A controlled re-reference is not covered |
+| Motor power removed while moving: halt, no fault, no resume | `scn18_lift_faults` | | halt, target, fault bits, motion once the CTL-017 reports motor power back; halt latency and Gazebo travel after the event (recorded) | yes |
+| Hall supply lost while moving: F05, no height reported, F05 latched until cleared, after the clear no position and not homed, no move before homing | `scn20_lift_hall_supply` | PB-LIFT-03 (simulation counterpart) | fault bits, the position the host reads (`/sil/lift/status`) during the fault and after the clear, homed flag, command result | yes |
 
-CTL-017 faults that no lift scenario covers: F01, F02 (only as a side effect, in the first CI run of RC2-D03), F04, F06, F07,
-F08 and F09.
+The windows in which a scenario watches for a lift that moves again by itself are tied to the permit timing of
+`openamrobot_sil` `config/sil.yaml`: six times (freshness time 200 ms + keep-alive period 50 ms), plus the time a resumed
+lift needs at full speed to pass the 3 mm motion threshold, 1.67 s of Gazebo time. Each log records the window.
+
+CTL-017 faults that no lift scenario covers: F01, F02, F04, F06, F07, F08 and F09. F02 appeared only as a side effect, in
+the first CI run of RC2-D03: the move back after the stall started from a count that had lost the travel of the stall, and
+the model's plausibility checks (count against a stop sensor, overrun past the target) raised it. It was not the runner.
 
 The Hall pitch, the stop sensor positions, the stall time, the permit freshness time and the refusal code are values of the
 CTL-017 emulator model, marked TODO(Evans) there. They are not measurements of the column. The rulings of open item #10 (Hall
 pins, counts per mm, direction, homing reference, permit freshness time, the three stops) replace them. The arm status that
 the guard reads from the arms (RC2-D04) is not part of part 1: until it exists the guard counts only the `park` pose as stowed.
-The stall and the Hall supply cases have a launch each (`scn19`, `scn20`): both corrupt the count or the homing, and nothing after them can start from a known position. `scn20` ends with the lift unhomed on purpose; homing is not part of it. `scn19` makes no move after the stall. Every CTL-017 timer runs on the Gazebo clock at the platform pin, so a lift
+The stall and the Hall supply cases have a launch each (`scn19`, `scn20`): both corrupt the count or the homing, and nothing after them can start from a known position. `scn20` ends with the lift unhomed on purpose; homing is not part of it. `scn19` sends one position command after the clear to record whether it is refused (#177), stops the lift at once if the model accepts it, and makes no other move. Every CTL-017 timer runs on the Gazebo clock at the platform pin, so a lift
 fault at a low real-time factor is a result: the run ends FAIL with the fault codes and the real-time factor, never BLOCKED
 (scn18 passed at about 0.47 on hosted runners).
 

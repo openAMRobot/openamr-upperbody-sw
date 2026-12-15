@@ -22,6 +22,15 @@ MM_PER_HALL = 0.2092
 JOINT_POSITIONS_M = tuple(round((p - SENSOR_POSITIONS_MM[0]) / 1000.0, 6) for p in SENSOR_POSITIONS_MM)
 # The arrival window the scenarios use on /joint_states (rig.LIFT_STOP_TOLERANCE_M), a simulation acceptance value.
 ARRIVAL_WINDOW_M = 0.003
+# No-load lift speed and stall time of the model: FULL_SPEED_MM_S and the OD default 0x2101:19 stall_ms of the vendored
+# ctl017_emulator.py / ctl017_od_v1.py at openamr-platform-sw ddd20ab. Both TODO(Evans) there, not measurements.
+FULL_SPEED_MM_S = 18.0
+STALL_MS = 300
+# The count difference between two visits may differ from the Gazebo travel between them by this much: the reported count is
+# an integer (one count of rounding at each end) and the model drops joint motion below 0.02 mm per step only until it adds up.
+COUNT_VS_TRAVEL_TOLERANCE = 2.0
+# The emulator values above, by the names the vendored model uses (checked against the installed model by the scenarios).
+MODEL_NAMES = {"MM_PER_HALL": MM_PER_HALL, "SENSOR_POS_MM": list(SENSOR_POSITIONS_MM), "FULL_SPEED_MM_S": FULL_SPEED_MM_S}
 
 
 def hall_delta(from_stop, to_stop):
@@ -49,6 +58,43 @@ def stop_from_hall(count, reference_count, reference_stop, tolerance=None):
     tolerance = hall_tolerance() if tolerance is None else tolerance
     matches = [stop for stop in range(3) if abs((count - reference_count) - hall_delta(reference_stop, stop)) <= tolerance]
     return matches[0] if len(matches) == 1 else None
+
+
+def count_minus_travel(count_a, count_b, truth_a_m, truth_b_m):
+    """The Hall count difference between two readings minus the Gazebo travel between them, in counts. Unlike the difference
+    against the model pitch, this one is not given by the arrival window: a count that loses or gains travel shows here."""
+    return (count_b - count_a) - (truth_b_m - truth_a_m) * 1000.0 / MM_PER_HALL
+
+
+def stall_travel_mm(speed_mm_s=FULL_SPEED_MM_S, stall_ms=STALL_MS):
+    """How far the lift drives with no Hall pulse before the model raises F03: speed times the stall time (18 mm/s x 300 ms =
+    5.4 mm at the model values). Emulator values, TODO(Evans)."""
+    return speed_mm_s * stall_ms / 1000.0
+
+
+def no_resume_window_s(timeout_ms, period_ms, no_motion_m, speed_mm_s=FULL_SPEED_MM_S, cycles=6):
+    """The Gazebo time a scenario watches for a lift that moves again by itself. A resume needs a fresh permit, which the
+    CTL-017 sees at the latest one keep-alive period after the permit returns and keeps for the freshness time; the window
+    covers `cycles` of (freshness time + keep-alive period), plus the time a resumed lift needs at full speed to travel
+    `no_motion_m`, the motion threshold. At the SIL values (200 ms, 50 ms, 3 mm, 18 mm/s) that is 1.67 s."""
+    if timeout_ms <= 0 or period_ms <= 0 or cycles < 1:
+        raise ValueError("the permit timeout, the keep-alive period and the cycles must be above 0")
+    return cycles * (timeout_ms + period_ms) / 1000.0 + no_motion_m * 1000.0 / speed_mm_s
+
+
+def model_mismatches(model):
+    """`model` is the vendored ctl017_emulator module (or anything with the same names). -> the names whose value differs
+    from this table, with both values; empty when the table is the model's."""
+    out = []
+    for name, value in MODEL_NAMES.items():
+        theirs = getattr(model, name, None)
+        theirs = list(theirs) if isinstance(theirs, (list, tuple)) else theirs
+        if theirs != value:
+            out.append(f"{name}: here {value}, model {theirs}")
+    stall = [row[6] for row in getattr(model, "OD_V1", ()) if tuple(row[:2]) == (0x2101, 19)]
+    if stall != [STALL_MS]:
+        out.append(f"stall_ms (0x2101:19 default): here {STALL_MS}, model {stall[0] if stall else None}")
+    return out
 
 
 def check_hall_counts(counts):
