@@ -5,6 +5,20 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Fixed (16 Dec 2026; Baseline 1 retreat, rc.2 R1)
+
+- The forward stage of the retreat is a FollowPath goal to controller_server: a straight 0.30 m path in the odom frame
+  from the odometry pose, a pose every 0.05 m, `StationRetreat` with the station goal checker (`station_departure.py`,
+  `baseline1_mission_options.json`). Before, it was a NavigateToPose goal in map: batch 2 travelled 0.251 to 0.343 m for
+  0.30 m asked and one leg ended ABORTED (runs 49585298668, 49585358326). No guard, limit or platform pin changed.
+- `allowed("forward")` also requires the controller and goal checker of that goal, and refuses a controller that can
+  reverse (D-19).
+- Cancellation: the same check runs once more on a direct FollowPath goal, same limits, checks `cancel_follow_path_*`.
+  The NavigateToPose check is unchanged.
+- Observed only: `retreat_forward_cumulative_rotation`, `retreat_forward_path_poses`.
+- Local simulation, Build 1 scene, profile fast, platform 19c62eb: 7 of 7 retreats SUCCEEDED, forward travel 0.285 to
+  0.286 m, no rotation in the drive; both cancellation checks pass. Not run: the acceptance workflow.
+
 ### Changed (13 Dec 2026; platform pin 19c62eb, platform-sw main for rc.2, with the lock)
 
 - `upstream_pins.yaml`: openamr-platform-sw `2ac4070` -> `19c62eb` (platform-sw main for rc.2, platform-sw #240). The description gains
