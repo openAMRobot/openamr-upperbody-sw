@@ -19,6 +19,22 @@ All notable changes to this repository. Evidence for the description is static a
 - Local simulation, Build 1 scene, profile fast, platform 19c62eb: 7 of 7 retreats SUCCEEDED, forward travel 0.285 to
   0.286 m, no rotation in the drive; both cancellation checks pass. Not run: the acceptance workflow.
 
+### Changed (14 Dec 2026; the reason the grippers do not move on DART, #101; text only)
+
+- The DART notes now give the measured reason: the fingers rest on their joint limit (closed = 0), and at gz_ros2_control's
+  default position gain (0.1) they do not leave it. With the finger limits moved 0.01 rad past 0, or with the gain at 5.0 (tests,
+  not committed), the grippers move on DART; an arm joint resting on its limit behaves the same (#126). In the `KNOWN LIMIT` note of `build1.launch.py`
+  (`launch_support.engine_notes`), the build1_scene README's Known limits, the `sim.launch.py` docstring, and item 4 of
+  `docs/build1_lift_and_base_diagnosis.md`. No value or behaviour changes; the fix is chosen after rc.2.
+
+### Changed (14 Dec 2026; hardware rev23)
+
+- `combined_robot.xacro` declares `compute_variant` (default `A`) for the platform description's rev23 compute links
+  (openamr-platform-sw #246): `A` the Orin on the J401 carrier, `B` the Jetson AGX Thor Developer Kit with the DDR-240B-24 on the
+  lower panel LWP-01, never both. No launch file passes it. `test_rev23_compute_variant.py` (2 tests).
+- Not changed: the lift stop sensors and the flag rod stay. The rev22 to rev23 change note does not list them as removed, and the
+  three stop sensors are inputs of the lift controller CTL-017 (stop logic, owner decision needed).
+
 ### Changed (13 Dec 2026; platform pin 19c62eb, platform-sw main for rc.2, with the lock)
 
 - `upstream_pins.yaml`: openamr-platform-sw `2ac4070` -> `19c62eb` (platform-sw main for rc.2, platform-sw #240). The description gains
