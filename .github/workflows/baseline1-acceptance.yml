@@ -153,6 +153,11 @@ jobs:
       group: baseline1-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'pr' }}-leg${{ matrix.leg }}
       cancel-in-progress: false
     steps:
+      - name: Remove unused Microsoft apt sources
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft-prod.sources
+
       - name: "ENV/INFRA: ROS 2 Jazzy from packages.ros.org (pinned ros2-apt-source, no GitHub API lookup)"
         run: |
           sudo apt-get update
@@ -476,6 +481,11 @@ jobs:
         with:
           pattern: baseline1-acceptance-leg*-attempt${{ github.run_attempt }}
           path: legs
+
+      - name: Remove unused Microsoft apt sources
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft-prod.sources
 
       - name: Verdict logic tests
         run: |
