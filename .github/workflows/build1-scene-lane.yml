@@ -52,6 +52,11 @@ jobs:
           [[ "$MANIFEST_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$SOURCE_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
 
+      - name: Remove unused Microsoft apt sources
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft-prod.sources
+
       - name: "ENV/INFRA: ROS 2 Jazzy from packages.ros.org (pinned ros2-apt-source 1.3.0)"
         run: |
           sudo apt-get update
