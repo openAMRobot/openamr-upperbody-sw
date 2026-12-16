@@ -4,6 +4,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Model tests](https://github.com/openAMRobot/openamr-upperbody-sw/actions/workflows/model-tests.yml/badge.svg)](https://github.com/openAMRobot/openamr-upperbody-sw/actions/workflows/model-tests.yml)
 
+> [!TIP]
+> **Join the team.** This repository is part of the OpenAMRobot track **Simulation and manipulation**. This is the combined robot model: mobile base, lift and two OpenArm 2.0 arms in one URDF, with MoveIt 2, Gazebo, MuJoCo and Isaac Sim. Most tasks start in simulation, no hardware needed. Take a [good first issue](https://github.com/search?q=org%3AopenAMRobot+label%3A%22good+first+issue%22+state%3Aopen&type=issues), open a draft pull request, and grow from one issue to owning a module. A maintainer answers within two working days, and contributors are credited on the [Team page](https://botshare.ai/team).
+>
+> **[See all ten tracks →](https://botshare.ai/contribute)** · **[Contributing guide →](CONTRIBUTING.md)**
+
 Community discussion: [openamr-upperbody-sw discussion #33](https://github.com/openAMRobot/openamr-upperbody-sw/discussions/33)
 
 ![OpenAMRobot 2.0 visualization (assembled, lift raised)](docs/media/hero.png)
@@ -46,7 +51,7 @@ mkdir -p ~/openamr_ws/src/upstream
 cd ~/openamr_ws/src
 git clone https://github.com/openAMRobot/openamr-upperbody-sw.git
 git clone https://github.com/openAMRobot/openamr-platform-sw.git
-git -C openamr-platform-sw checkout 8e7a45428d06b015cdf488ca8e182c450039afbc
+git -C openamr-platform-sw checkout 19c62eb7dc374c442bcc93a541002bb460cce206
 git clone https://github.com/enactic/openarm_description.git upstream/openarm_description
 git -C upstream/openarm_description checkout 14ff67b638ff1c738a1b9a6be8aaa5ce5ed2c831
 git clone https://github.com/enactic/openarm_ros2.git upstream/openarm_ros2

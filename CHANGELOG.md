@@ -5,6 +5,106 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Fixed (16 Dec 2026; Baseline 1 retreat, rc.2 R1)
+
+- The forward stage of the retreat is a FollowPath goal to controller_server: a straight 0.30 m path in the odom frame
+  from the odometry pose, a pose every 0.05 m, `StationRetreat` with the station goal checker (`station_departure.py`,
+  `baseline1_mission_options.json`). Before, it was a NavigateToPose goal in map: batch 2 travelled 0.251 to 0.343 m for
+  0.30 m asked and one leg ended ABORTED (runs 49585298668, 49585358326). No guard, limit or platform pin changed.
+- `allowed("forward")` also requires the controller and goal checker of that goal, and refuses a controller that can
+  reverse (D-19).
+- Cancellation: the same check runs once more on a direct FollowPath goal, same limits, checks `cancel_follow_path_*`.
+  The NavigateToPose check is unchanged.
+- Observed only: `retreat_forward_cumulative_rotation`, `retreat_forward_path_poses`.
+- Local simulation, Build 1 scene, profile fast, platform 19c62eb: 7 of 7 retreats SUCCEEDED, forward travel 0.285 to
+  0.286 m, no rotation in the drive; both cancellation checks pass.
+- Acceptance workflow at 2244660 (runs 49762036616, 49762053227, 49762069383): five legs ran, all 8 of 8, distance from
+  the station 0.2755 to 0.2903 m, no rotation in the forward stage. The sixth leg did not start (apt source, 403).
+
+### Changed (14 Dec 2026; the reason the grippers do not move on DART, #101; text only)
+
+- The DART notes now give the measured reason: the fingers rest on their joint limit (closed = 0), and at gz_ros2_control's
+  default position gain (0.1) they do not leave it. With the finger limits moved 0.01 rad past 0, or with the gain at 5.0 (tests,
+  not committed), the grippers move on DART; an arm joint resting on its limit behaves the same (#126). In the `KNOWN LIMIT` note of `build1.launch.py`
+  (`launch_support.engine_notes`), the build1_scene README's Known limits, the `sim.launch.py` docstring, and item 4 of
+  `docs/build1_lift_and_base_diagnosis.md`. No value or behaviour changes; the fix is chosen after rc.2.
+
+### Changed (14 Dec 2026; hardware rev23)
+
+- `combined_robot.xacro` declares `compute_variant` (default `A`) for the platform description's rev23 compute links
+  (openamr-platform-sw #246): `A` the Orin on the J401 carrier, `B` the Jetson AGX Thor Developer Kit with the DDR-240B-24 on the
+  lower panel LWP-01, never both. No launch file passes it. `test_rev23_compute_variant.py` (2 tests).
+- Not changed: the lift stop sensors and the flag rod stay. The rev22 to rev23 change note does not list them as removed, and the
+  three stop sensors are inputs of the lift controller CTL-017 (stop logic, owner decision needed).
+
+### Changed (13 Dec 2026; platform pin 19c62eb, platform-sw main for rc.2, with the lock)
+
+- `upstream_pins.yaml`: openamr-platform-sw `2ac4070` -> `19c62eb` (platform-sw main for rc.2, platform-sw #240). The description gains
+  platform-sw #53 (the Gemini 336L RGB-D Gazebo sensor on `base_camera_link`) and #156 (LiDAR minimum range 0.05 m); no inertial line
+  changes. README, `docs/simulators.md`, `mass_provenance.yaml` and `test_mass_export_source.py` state the new pin.
+- **Lock:** 6 combined-model entries and 1 base-model entry for `19c62eb` in `simulation/digital_twin.lock.yaml`, computed with
+  `reproduce_lock.py`'s functions; the mirror regenerated with `mirror_lock.py`. `reproduce_lock.py`: 35 of 35 entries identical.
+  The generated MuJoCo model is the same as at `2ac4070` except its header (the expansion hash).
+- `test_camera_fov.py`: the base camera pairs with #53's sensor, which is now in the pin; the controls retype, re-angle and remount
+  that sensor instead of adding a copy, and a new control checks that a change of the legacy `camera_sensor` is not seen. The parity
+  table is unchanged (Gazebo 960 checks, 2 failures: base_link friction, platform-sw #218; MuJoCo 2981, 0).
+
+### Changed (8 Dec 2026; finger collision, option A of #111)
+
+- **Finger collision from openarm_mujoco's convex pieces.** The generator loads the four collision pieces per finger (class
+  `fingertip`, condim 4) from the pinned openarm_mujoco checkout, each checked against its SHA-256 in `simulation/sim_pins.yaml`.
+  The finger's URDF mesh stays as a non-colliding reference geom (declared difference; Gazebo and Isaac keep the mesh). NOTICE.md
+  names the 16 files. `generate.py --openarm-mujoco`. `test_finger_collision.py`.
+- **Grasp check.** `simulation/tools/grasp_check.py` (`openamr_sim/grasp.py`): seeded top-down pick and place, pieces against the
+  previous hull. Pieces 80/80 (79/80 at block friction 0.3), hull 60/80 at 0.3 with the heavy block 0/20; placement 7.4 against
+  20.0 mm median. `test_grasp_check.py` runs the heavy-block case in CI.
+
+### Changed (6 Dec 2026; platform pin 2ac4070, the rc.1 release platform; simulator branch, after step 1 on #69)
+
+- `upstream_pins.yaml`: openamr-platform-sw `8e7a454` -> `2ac4070` (openamrobot-manifest `releases/v2.0.0-rc.1.repos`). It adds the
+  wheel and castor friction as `mu1`/`mu2` tags (platform-sw #135) and the drive wheel collision radius 0.098 (#164); no inertial line
+  changes. README, `docs/simulators.md`, `mass_provenance.yaml` and `test_mass_export_source.py` state the new pin.
+- `sim.launch.py`: spawn height 0.0 (was 0.002, the 0.100 radius), as in the diagnostic commit `c1ddc1a` that passed a7 (#145).
+- `test_mujoco_parity.py`: the wheel-radius mutation scales the radius instead of setting 0.098, the new stated value.
+- **The lock moves here.** `simulation/digital_twin.lock.yaml` holds the model sections of the digital-twin lock (moved from
+  openAMRobot/audits `d54dcf3` on the platform lead's decision of 9 Dec 2026; the audit records stay in audits), with 6 combined-model
+  entries and 1 base-model entry for `2ac4070`. `mirror_lock.py` reads it by default and records its SHA-256 in the mirror;
+  `test_lock_file.py` checks the mirror against it. `reproduce_lock.py`: 28 of 28 entries identical.
+- Simulation suite at `2ac4070`, lock check on: 114 passed. MuJoCo base at rest: 0.19 mm, 0.14 degrees (was 1.82 mm, 0.59 degrees).
+
+### Changed (6 Dec 2026; simulator branch, step 1 of the integration order on #69)
+
+- main (`e7537f5`) and #104 (xacro from the hash-pinned PyPI wheel 2.1.1, lock mirror of audits `d54dcf3`) merged into the simulator
+  branch. Platform pin unchanged (`8e7a454`).
+- `simulators.yml`: the `mujoco` job installs the pinned ros2-apt-source 1.3.0 (sha256 in `.github/ros2-apt-source.sha256`) before
+  setup-ros, as #119 does for main's workflows, so setup-ros no longer looks the version up through the unauthenticated GitHub API
+  (the 404 that stopped the job on #69 and the pull requests stacked on it).
+
+### Added (4 Dec 2026; Gazebo parity: the model sdformat makes of the expansion)
+
+Base: the branch of pull request 69 at `4270e53`. Simulation only: no change to kinematics, masses, limits or friction.
+
+- **Gazebo parity.** `simulation/openamr_sim/gazebo_parity.py` converts the expansion with sdformat 14, as gz-sim does, and checks
+  topology after fixed-joint lumping, joint limits and dynamics, mimic, frames, lumped inertials, geometry, the friction of the
+  `<gazebo>` tags and the DiffDrive parameters against the expansion. `simulation/tests/test_gazebo_parity.py`: bp000 and bp050, 13
+  mutation tests, a round-trip test, and a positive control of the friction check at platform-sw `0741778`. The joints Gazebo commands
+  are the joints MuJoCo actuates, with the same kind of command (with a test that a changed interface fails).
+- **One parity table.** `simulation/tools/parity_report.py` prints Gazebo, MuJoCo and Isaac parity per parameter class from the test
+  evidence; Isaac is BLOCKED without a USD.
+- **Finding, not fixed here:** at the platform pin `8e7a454` no stated friction reaches Gazebo (default mu = mu2 = 1 on every robot
+  collision); strict xfail with the measurement. platform-sw #135 fixes the wheels and castors; base_link's `<surface>` is still on main.
+- **Gripper convention in each simulator.** `simulation/openamr_sim/gripper_convention.py` and `simulation/tests/test_gripper_convention.py`:
+  finger ranges, closed 0 and open at each hand's far limit, and the fingertip gap at both ends, in the URDF, MuJoCo and Gazebo (the
+  parity item "gripper convention" of plan r5); MuJoCo commands open and close each hand; four negative controls. The checks join the
+  Gazebo and MuJoCo columns of the parity table.
+- **Collision policy per backend.** `simulation/openamr_sim/collision_policy.py` and `simulation/tests/test_collision_policy.py` read
+  whether robot links collide with each other in the Gazebo SDF, the MuJoCo model and the Isaac import job; `parity_report.py` prints
+  it, marked as a declared difference when the backends disagree (MuJoCo once #111 applies the SRDF matrix; Gazebo and Isaac off).
+- **Camera fields of view.** `simulation/openamr_sim/camera_fov.py` and `simulation/tests/test_camera_fov.py`: Gazebo's camera sensor
+  against MuJoCo's cameras, printed by `parity_report.py` as the same or a declared difference (Mohamed's review of #100: the base
+  camera's datasheet angle against platform-sw #53's provisional sensor).
+- `simulators.yml` installs `ros-jazzy-sdformat-vendor` and records its version.
+
 ### Fixed (23 Nov 2026; PROPOSED, #137: no odometry before the first wheel speed sample; simulation only)
 
 - `base_state_adapter.py`, `odometry.wheel_sample_state`: without a first wheel speed sample the adapter publishes no `/odom`,
@@ -49,6 +149,17 @@ All notable changes to this repository. Evidence for the description is static a
 - `baseline1_gates.allowed_contacts` and `baseline1_strict_verdict.py`: every leg's allowed contacts (count, max force,
   cap, reason) in the record and the summary. Report only, no gate change.
 - `test_baseline1_strict.py`: 5 new tests, 1 updated; 1.2 N in grasp and a touch outside the window fail.
+
+### Changed (21 Nov 2026; simulators, into pull request 69)
+
+- **Review of 6 Dec.** `simulation/tools/self_collision_speed.py` measures steps per second with and without self collision
+  (`mjcf.generate` takes an `overrides` file for it; default unchanged): 1 to 5 % slower with no self contact. The unsupported list has
+  72 entries, not 73 (self collision is modelled). The bounds of the random-configuration test are named as empirical in its message.
+- **Self collision in MuJoCo.** Robot collision geoms now collide with each other, minus the SRDF's disable_collisions pairs
+  (180 excludes, MoveIt's allowed collision matrix) and parent-child pairs. New `contact.mujoco_self_collision` (engine_choice);
+  Gazebo and Isaac keep `common.self_collision` false. Without it 11-12 % of random arm configurations put an arm up to 90 mm
+  inside the column, base or other arm with no contact. All 9 keyframes stay free of self contact; base contact, castor swivel,
+  lift travel and arm holding tests unchanged.
 
 ### Fixed (20 Nov 2026; lift permit waits after a change, review of #94; simulation only)
 
@@ -268,6 +379,18 @@ gripper path). Xacro (pinocchio) and MJCF (MuJoCo) FK agree to 5e-13 mm. Neither
 - **Commanded against actual.** scn03 and scn04 log the trajectory end point against the driver's reading per joint, with
   `*_servo_torque_max` (driver kp times the error) limited to 0.5 N m for required moves. Tests: `test_gravity.py`, `test_command_map.py`.
 
+### Changed (17 Nov 2026; simulators, before merge of pull request 69)
+
+- **Review of 6 Dec.** The datasheet source names the PDF that was read (page 19, SHA-256 recorded), not the product page. The base
+  camera carries the sensor's `resolution` 1280 x 800 (datasheet), and a test checks that 68 degrees vertical gives 94 horizontal.
+- **Base camera.** The MuJoCo `base_camera` moves from `camera_optical_frame` (the legacy `camera_link`, not 2.0 hardware) to
+  `base_camera_color_optical_frame`, the Orbbec Gemini 336L, with fovy 68 degrees from the Gemini 330 Series Datasheet V1.6, Table
+  3-4-5 (was 46.82 from the legacy Gazebo sensor). New override status `datasheet` and a published-document source type in the
+  engine-override schema.
+- **Isaac CI.** The `isaac` job runs only when `ISAAC_GPU_RUNNER` names a GPU runner; without one it is skipped instead of failing
+  on every pull request, and the `mujoco` job (which runs the CPU Isaac checks: import job and USD checker) reports the USD import as
+  BLOCKED in its summary and as a warning annotation. A named runner without a GPU still fails.
+
 ### Changed (15 Nov 2026, 23:59 Kyiv; WS0 repin of the Build 1 scene)
 
 Main `37b93f5` (with #66 in its merged form) merged into this branch. Pins moved: openamr-platform-sw main `0741778` to `69847ab`
@@ -321,6 +444,30 @@ one sensor block of its open #105 (`acc427d`), audits `audit/2026-09-28` at `be1
   arm reach and the grasp fail there. Every lift move over CAN3 is BLOCKED: the runner is slower than the CTL-017 model needs.
   `docs/build1_scene.md` has the numbers and the list of what does not work today.
 - **Docs.** `docs/build1_scene.md`: what is modelled, assumed and not modelled.
+
+### Added (15 Nov 2026; MuJoCo and Isaac Sim representations of the combined model, issue #58)
+
+Base: main `b15bcb6`, stacked on pull request 66 (head `5adeba3`, not merged). Inputs: the digital-twin lock of audits
+`audit/2026-09-28` at `be17653`. Simulation only: no safety logic, no change to kinematics, masses or joint limits. See `docs/simulators.md`.
+
+- **One source for every backend.** `simulation/tools/generate.py` expands `combined_robot.xacro` with `hardware_profile:=gazebo` for
+  `bp000` or `bp050` and checks the SHA-256 against `simulation/expansion_lock.yaml`, a generated mirror of the lock's hashes
+  (`simulation/tools/mirror_lock.py`). A mismatch for the same inputs stops it; unlocked inputs are BLOCKED. Lift positions are joint
+  state (keyframes L1000, L1175, L1350), never arguments. All 18 combined and 3 base hashes of the lock were recomputed and match. At PR 66 head `5adeba3` the description files differ from the lock by a text note, the expansion hashes are the locked ones, and the status says re-lock pending.
+- **MJCF generator.** One body per URDF link and one joint per URDF joint with the same names, full inertials, damping, frictionloss,
+  armature from `openarm_v2.yaml`, collision and visual geometry, cameras, a floor, position actuators for the arm, gripper and lift
+  interfaces and velocity actuators for the wheels, an equality constraint for each finger mimic (SW-09). 73 unsupported semantics are
+  listed in each report. Generated files go to `build/` (new `.gitignore`) and are never committed.
+- **Engine overrides.** New `config/sim_dynamics/engine_overrides.yaml` with schema: MIT gains of openarm_description `14ff67b`, gripper
+  gains of openarm_ros2 `4e837e1`, wheel friction of platform-sw `0741778` (#135), solver values of openarm_mujoco `1daab06`, passive
+  castors, cameras, Isaac importer settings. Not read by xacro, so the expansion is unchanged.
+- **Isaac Sim.** Import job (no GPU), `isaac_generate_usd.py` for Isaac Sim 5.1.0, `check_usd.py` for the USD. BLOCKED without a GPU.
+- **Tests and CI.** New `simulation/tests` (87 tests) and workflow `.github/workflows/simulators.yml`: lock, overrides against their
+  sources, parity (2922 checks per configuration, ten mutation tests), gravity torques against pinocchio, base contacts, castor
+  swivel, lift travel, both arms holding at 750 Hz, SW-09, the arm comparison with openarm_mujoco, the Isaac job and the USD checker.
+- **Findings, not fixed.** The drive wheel collision radius (0.100 m) exceeds the axle height (0.098 m), so the rear castors do not touch
+  the floor in MuJoCo. The openarm base_link CoM signs differ from openarm_mujoco. Updates for the audits register are in
+  `docs/register_updates.csv`.
 
 ### Added (15 Nov 2026; OpenArm software in the loop on virtual CAN)
 

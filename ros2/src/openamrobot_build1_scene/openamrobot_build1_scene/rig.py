@@ -240,8 +240,14 @@ class Rig:
         return stats.get("rtf_last")
 
     def wait(self, condition, sim_s, what="", step=0.02):
-        """Poll `condition` until it holds or `sim_s` seconds of Gazebo time pass. -> True when it held."""
-        start_sim, start_wall = self.sim_time(), time.monotonic()
+        """Poll `condition` until it holds or `sim_s` seconds of Gazebo time pass. -> True when it held.
+
+        The Gazebo clock of this node starts at zero, and the first /clock message sets it to the twin's current
+        age. A baseline taken before that message therefore expires the whole budget at once, which is what made
+        `scn01_drive` fail instantly as "Gazebo did not start" against a twin that had already been running
+        (openamr-upperbody-sw #161). The baseline is the first non-zero sample instead.
+        """
+        start_sim, start_wall = None, time.monotonic()
         wall_limit = sim_s / MIN_RTF_FOR_WALL + 30.0
         while True:
             try:
@@ -249,8 +255,12 @@ class Rig:
                     return True
             except (KeyError, TypeError, ValueError, AttributeError, IndexError):
                 pass
-            if self.sim_time() - start_sim > sim_s:
-                return False
+            now = self.sim_time()
+            if now > 0.0:
+                if start_sim is None:
+                    start_sim = now
+                elif now - start_sim > sim_s:
+                    return False
             if time.monotonic() - start_wall > wall_limit:
                 self.log.event(f"wall limit {wall_limit:.0f} s reached while waiting for: {what}")
                 return False
