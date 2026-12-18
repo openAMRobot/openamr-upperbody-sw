@@ -30,6 +30,8 @@ STALL_MS = 300
 # an integer (one count of rounding at each end) and the model drops joint motion below 0.02 mm per step only until it adds up.
 COUNT_VS_TRAVEL_TOLERANCE = 2.0
 # The emulator values above, by the names the vendored model uses (checked against the installed model by the scenarios).
+# After a stall (F03) the model marks the position not valid until homing: the #177 fix of the vendored ctl017_emulator.py.
+F03_INVALIDATES_POSITION = True
 MODEL_NAMES = {"MM_PER_HALL": MM_PER_HALL, "SENSOR_POS_MM": list(SENSOR_POSITIONS_MM), "FULL_SPEED_MM_S": FULL_SPEED_MM_S}
 
 
@@ -94,6 +96,11 @@ def model_mismatches(model):
     stall = [row[6] for row in getattr(model, "OD_V1", ()) if tuple(row[:2]) == (0x2101, 19)]
     if stall != [STALL_MS]:
         out.append(f"stall_ms (0x2101:19 default): here {STALL_MS}, model {stall[0] if stall else None}")
+    f03 = getattr(model, "F03", None)
+    invalidates = f03 is not None and bool(getattr(model, "INVALIDATES_POSITION", 0) & (1 << (f03 - 1)))
+    if invalidates != F03_INVALIDATES_POSITION:
+        out.append(f"F03 in INVALIDATES_POSITION: here {F03_INVALIDATES_POSITION}, model {invalidates} "
+                   "(the stall rows of scn19 need a model with the #177 fix)")
     return out
 
 

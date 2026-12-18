@@ -5,6 +5,16 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (18 Dec 2026; PROPOSED, #177; simulation only)
+
+- `scn19`: the two firmware-owner rows of 13 Dec 2026 are checks, no longer expected failures: after a stall the position
+  on `/sil/lift/status` is not valid, and a position command after the clear is refused until homing. A mismatch fails the
+  run. Needs the CTL-017 emulator with F03 in `INVALIDATES_POSITION` (openamr-platform-fw, re-vendored in
+  openamr-platform-sw).
+- `lift_stops.model_mismatches` also checks that the installed model has F03 in `INVALIDATES_POSITION`, so an older pin
+  stops the lift fault scenarios before they start, with #177 in the message. `test_lift_stops.py` checks that no lift row
+  is an expected failure any more.
+
 ### Changed (15 Dec 2026; PROPOSED, RC2-D03 part 1, review of `cfa353b`, points 6 to 10; simulation only)
 
 - `scn18`: the Hall count difference between visits is checked against the Gazebo travel (within 2 counts), and the stop
