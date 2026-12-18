@@ -412,11 +412,11 @@ def lift_faults(rig, log):
 def lift_stall(rig, log):
     """RC2-D03 part 1: a stall while the lift moves, in the CTL-017 emulator: F03, halted, target dropped, F03 still latched after
     the cause is gone, a move refused while it is latched, the fault cleared by command, no motion and no homing after the clear,
-    and how far the reported position (host side, /sil/lift/status) is from the Gazebo position after it. A mismatch on these
-    fails the run. Two firmware-owner rules are not met by the emulator yet, each XFAIL (#177), never PASS: the position is not
-    valid after a stall, and a position command after the clear is refused until a controlled re-reference. The emulator
-    accepts that command today, so the scenario stops the lift at once; it makes no other move, because the stall left the Hall
-    count short of the real travel. Simulation only; the real fault reaction is firmware (lane H)."""
+    and how far the reported position (host side, /sil/lift/status) is from the Gazebo position after it. Two firmware-owner
+    rules (13 Dec 2026, #177) are checked too: the position is not valid after the stall, and a position command after the
+    clear is refused until a controlled re-reference (homing). A mismatch on any of these fails the run. If a model accepts
+    that command, the scenario stops the lift at once; it makes no other move, because the stall left the Hall count short of
+    the real travel. Simulation only; the real fault reaction is firmware (lane H)."""
     from std_msgs.msg import String
     ref, lift_stops, window = _lift_fault_start(rig, log)
     emulator, status = "/sil/lift/emulator_state", "/sil/lift/status"
@@ -454,10 +454,9 @@ def lift_stall(rig, log):
     log.require(rig.wait(lambda: not rig.get(status)["flags"] & LIFT_F_FAULT, 3.0, "host sees the clear", step=0.02),
                 "stall: /sil/lift/status still shows F_FAULT after the clear")
     position_valid, host_position_mm = _host_position(rig)
-    log.observed("stall_position_valid_after_clear", position_valid, "bool", expected["position_valid_after_stall"], source,
-                 note="read on /sil/lift/status, TPDO1 flag F_POSITION_VALID. Firmware-owner rule: after a stall the position "
-                      "is not valid until a controlled re-reference")
-    log.expected_failure(not position_valid, "after a stall the reported position is marked not valid until a controlled re-reference (firmware-owner rule, 13 Dec 2026)", "#177")
+    log.checked("stall_position_valid_after_clear", position_valid, "bool", expected["position_valid_after_stall"], source,
+                note="read on /sil/lift/status, TPDO1 flag F_POSITION_VALID. Firmware-owner rule (13 Dec 2026, #177): after a "
+                     "stall the position is not valid until a controlled re-reference")
     rig.sleep_sim(window)    # the permit is still on: no automatic resume and no automatic rehome after the clear
     log.checked("stall_moves_after_clear", abs(rig.lift_truth() - truth_at_clear) > LIFT_NO_MOTION_M, "bool",
                 expected["moves_after_clear"], source)
@@ -471,8 +470,8 @@ def lift_stall(rig, log):
                           "Gazebo position, after the stall and the clear. A value other than zero means the count missed travel; the "
                           "firmware-owner rule is that the position is then not valid (position_valid=false) until a controlled re-reference")
 
-    # --- a position command after the clear, before any re-reference: the firmware-owner rule refuses it (#177). The emulator
-    # accepts it today, so the scenario stops the lift at once and makes no other move.
+    # --- a position command after the clear, before any re-reference: the firmware-owner rule refuses it (#177). A model that
+    # accepts it fails the run; the scenario then stops the lift at once and makes no other move.
     log.require(rig.wait_permit_state(True, 3.0, "permit fresh before the move after the clear"),
                 "stall: the permit was not fresh before the position command after the clear, so a refusal would be the permit's")
     refusals = (LIFT_R_POS_INVALID, LIFT_R_RECOVERY)
@@ -487,10 +486,9 @@ def lift_stall(rig, log):
         rig.lift_command(LIFT_STOP_COMMAND)
         log.require(_halt_after(rig, log, "stall_command_after_clear", truth_at_command, t_command),
                     "stall: the lift did not halt after the stop command that followed the accepted position command")
-    log.observed("stall_move_refused_after_clear", refused, "bool", expected["position_command_refused_after_clear"], source,
-                 note=f"cmd_result {rig.get(status)['cmd_result']}; firmware-owner rule: refuse position commands after a stall until a "
-                      "controlled re-reference. A command the model accepted was stopped at once")
-    log.expected_failure(refused, "after a stall a position command is refused until a controlled re-reference (firmware-owner rule, 13 Dec 2026)", "#177")
+    log.checked("stall_move_refused_after_clear", refused, "bool", expected["position_command_refused_after_clear"], source,
+                note=f"cmd_result {rig.get(status)['cmd_result']}; firmware-owner rule (13 Dec 2026, #177): refuse position commands "
+                     "after a stall until a controlled re-reference. A command the model accepted was stopped at once")
     log.event("stall: no move back to L1000 is made. The Hall count lost the travel of the stall, so a move to a stop starts from "
               "a wrong position; homing is the recovery and is not part of this scenario.")
     rig.lift_permit(False)
