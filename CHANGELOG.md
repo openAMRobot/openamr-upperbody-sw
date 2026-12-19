@@ -5,6 +5,16 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Fixed (19 Dec 2026; gate configuration from an installed workspace, #182)
+
+- `baseline1_gates.load()` without a path reads `config/baseline1_gates.json` from the source tree, else from the
+  installed package share, as `baseline1_cancel.load()` and `station_departure.load()` already do. Before, from a plain
+  `colcon build` install it looked beside `site-packages`, and the end of a Baseline 1 mission (`record()`) raised
+  `FileNotFoundError`. A given path is read as it is. The ament index is imported only for the fallback.
+- New static test `test_baseline1_gates_share` (registered in CMake and in `build1-scene-tests.yml`): it copies the
+  module into an installed layout with a fake ament index. On the old module the installed-layout test fails. No gate,
+  threshold or mission behaviour changed; CI's source-tree path is unchanged.
+
 ### Fixed (16 Dec 2026; Baseline 1 retreat, rc.2 R1)
 
 - The forward stage of the retreat is a FollowPath goal to controller_server: a straight 0.30 m path in the odom frame
