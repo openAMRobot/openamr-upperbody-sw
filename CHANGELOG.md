@@ -5,6 +5,24 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (20 Dec 2026; PROPOSED, RC2-D03 part 1, review of `95e0f0f`; simulation only)
+
+- `scn19`: the position command after the clear has to be answered. The scenario waits for the CTL-017's answer to that
+  very command (the host's sequence number back in TPDO1 `last_seq`); no answer, or a result that is neither a refusal for
+  the position (R_POS_INVALID, R_RECOVERY) nor an accepted move, fails the run. Before, a dropped command gave the same
+  #177 XFAIL as an accepted one.
+- `scn19`: the lift is watched from the CLEAR to the end of the no-resume window, every 5 ms: HOMING seen at any time, and
+  the furthest Gazebo travel, are checked. Before, only the two ends of the window were read, so a rehome that moved and
+  came back passed. `scn18` and `scn20` watch their no-motion windows the same way.
+- `scn20`: the Hall supply has to be seen low on the host (TPDO2 inputs) after `hall-supply-off`, then high again. After
+  the clear, the position and homing checks read a host status newer than the clear (its `last_seq` is the clear's) with
+  `F_FAULT` off; before, they could read the old fault frame, which also shows no position and not homed.
+- Every command whose result a lift fault check reads is sent with `_lift_answer`, and a missing answer fails the run.
+- `test_lift_fault_regressions.py`: runs `scn18` to `scn20` against a stand-in of the pinned lift with ROS stubbed
+  (`test/lift_stand_in.py`, not the emulator): as pinned they end PASS, XFAIL (#177, two rows), PASS, and each case the
+  review names (a dropped or wrongly answered command after the clear, a brief rehome, the Hall supply never seen low, an
+  old or late status after the clear) ends FAIL.
+
 ### Changed (15 Dec 2026; PROPOSED, RC2-D03 part 1, review of `cfa353b`, points 6 to 10; simulation only)
 
 - `scn18`: the Hall count difference between visits is checked against the Gazebo travel (within 2 counts), and the stop

@@ -233,8 +233,34 @@ def test_the_no_resume_window_follows_the_permit_timing():
 def test_the_lift_scenarios_use_the_window_and_record_the_halt():
     for name in LIFT_SCENARIOS:
         text = ast.unparse(lift_function(name))
-        assert "rig.sleep_sim(window)" in text and "_halt_after(" in text, name
+        assert "watch.window(window," in text and "_halt_after(" in text, name
+        assert "rig.sleep_sim(window)" not in text, f"{name}: a no-motion window read only at its two ends (review of 95e0f0f)"
         assert not re.search(r"rig\.sleep_sim\((1\.5|2\.0)\)", text), f"{name}: a fixed no-resume window is left"
+
+
+def test_every_no_motion_check_reads_the_watch_and_every_command_answer_is_required():
+    """A move that goes and comes back inside a window counts (_LiftWatch). A command whose answer a check reads is sent with
+    _lift_answer, which waits for the CTL-017's answer to that very command, and a missing answer fails the run."""
+    for name in LIFT_SCENARIOS:
+        function = lift_function(name)
+        motion_rows = 0
+        for node in ast.walk(function):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "checked"
+                    and node.args and isinstance(node.args[0], ast.Constant)):
+                key = node.args[0].value
+                if re.search(r"(moves|moved|homing_started)", key):
+                    motion_rows += 1
+                    assert "watch." in ast.unparse(node.args[1]), f"{name}: {key} is not read from the lift watch"
+        assert motion_rows, name
+        text = ast.unparse(function)
+        assert "rig.lift_command(0)" not in text and "rig.lift_command(LIFT_CLEAR_FAULT)" not in text, name
+        assert "a value-only wait is safe" not in text, name
+    stall = ast.unparse(lift_function("lift_stall"))
+    assert "log.require(result is not None, 'stall: the CTL-017 did not answer the position command after the clear" in stall
+    assert "refused or accepted" in stall
+    supply = ast.unparse(lift_function("lift_hall_supply"))
+    assert "not rig.get(status)['inputs'] & LIFT_IN_HALL_SUPPLY" in supply
+    assert "rig.get(status)['last_seq'] == clear_seq" in supply
     assert "stop_from_hall(" in ast.unparse(lift_function("lift_faults"))
     assert "count_minus_travel(" in ast.unparse(lift_function("lift_faults"))
 
