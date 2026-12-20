@@ -149,7 +149,7 @@ def test_a_reaction_the_model_meets_today_fails_the_run_when_it_differs():
 
 
 def test_checked_fails_the_log_on_a_mismatch_and_passes_on_a_match(tmp_path, monkeypatch):
-    pytest.importorskip("rclpy", reason="rig.py imports rclpy; runs in the Build 1 scene CI")
+    pytest.importorskip("rclpy", reason="rig.py imports rclpy; runs in the Build 1 scene CI")  # tracking: openAMRobot/openamr-upperbody-sw#16
     monkeypatch.setenv("BUILD1_LOG_DIR", str(tmp_path))
     from openamrobot_build1_scene.rig import Log
     log = Log("test_checked")
@@ -278,6 +278,6 @@ def test_the_model_check_names_each_difference():
 
 
 def test_the_table_is_the_installed_model():
-    pytest.importorskip("can", reason="openamrobot_sil's CAN modules need python-can; runs in the Build 1 scene CI")
-    sil = pytest.importorskip("openamrobot_sil.can_sil", reason="openamrobot_sil is checked out in the Build 1 scene CI")
+    pytest.importorskip("can", reason="openamrobot_sil's CAN modules need python-can; runs in the Build 1 scene CI")  # tracking: openAMRobot/openamr-upperbody-sw#16
+    sil = pytest.importorskip("openamrobot_sil.can_sil", reason="openamrobot_sil is checked out in the Build 1 scene CI")  # tracking: openAMRobot/openamr-upperbody-sw#16
     assert ls.model_mismatches(sil.ctl017_emulator) == []
