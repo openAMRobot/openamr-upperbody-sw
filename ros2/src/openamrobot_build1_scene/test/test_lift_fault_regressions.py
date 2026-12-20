@@ -41,6 +41,10 @@ def test_the_177_rows_are_the_only_xfail_and_never_a_pass():
     # review point 2: a brief rehome that moves 5.4 mm and comes back inside the window
     ("rehome_after_clear", "stall_homing_started_after_clear = True"),
     ("rehome_after_clear", "stall_moves_after_clear = True"),
+    # review of aee4de4, point 1: the result is the one of the frame that answered the move, not of a later frame
+    ("extra_command_after_clear", "answered with cmd_result 3"),
+    # review of aee4de4, point 2: a stopped Gazebo clock ends the window on its wall limit; a short window fails
+    ("clock_stops_after_clear", "of the 1.667 s window elapsed in Gazebo time"),
     # the pinned model's own gap, as a control: an F03 that invalidates the position is an unexpected pass
     ("f03_invalidates", "XPASS"),
 ])
@@ -57,6 +61,10 @@ def test_scn19_fails(fault, expected):
     ("stale_status_after_clear", "no /sil/lift/status frame newer than the clear"),
     ("late_status_restores_position", "hall_supply_position_reported_after_clear = True"),
     ("late_status_restores_position", "hall_supply_homed_after_clear = True"),
+    # review of aee4de4, point 3: the checks read the clear frame they matched, not the next frame (32 mm and homed, then
+    # a faulted frame with no position)
+    ("clear_frame_reports_position", "hall_supply_position_reported_after_clear = True"),
+    ("clear_frame_reports_position", "hall_supply_homed_after_clear = True"),
 ])
 def test_scn20_fails(fault, expected):
     result, reason, _ = run("scn20_lift_hall_supply", fault)

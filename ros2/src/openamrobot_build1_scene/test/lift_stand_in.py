@@ -20,7 +20,8 @@ INVALIDATES = {1, 2, 5, 9}                   # INVALIDATES_POSITION of the pinne
 UNHOMED, HOMING, IDLE, MOVING, FAULT = 1, 2, 3, 4, 6
 R_OK, R_POS_INVALID, R_FAULT, R_BUSY, R_RECOVERY, R_CLEAR_UNMET, R_NO_MOTOR_POWER, R_PERMIT = 0, 2, 3, 5, 6, 7, 11, 0x80
 FAULTS = ("resume", "slip", "f03_invalidates", "drop_after_clear", "wrong_error_after_clear", "rehome_after_clear",
-          "stale_status_after_clear", "late_status_restores_position", "hall_input_stuck_high")
+          "stale_status_after_clear", "late_status_restores_position", "hall_input_stuck_high",
+          "extra_command_after_clear", "clock_stops_after_clear", "clear_frame_reports_position")
 
 
 class Model:
@@ -39,6 +40,7 @@ class Model:
         self.hall_dead, self.motor_power, self.hall_supply = False, True, True
         self.last_pulse, self.saved, self.cleared_once = 0.0, None, False
         self.frozen, self.frozen_until = None, 0.0
+        self.clock_frozen_polls, self.get_script = 0, []
 
     # --- the model
     def fresh(self):
@@ -77,6 +79,9 @@ class Model:
         self._halt()
 
     def step(self):
+        if self.clock_frozen_polls > 0:                   # the Gazebo clock stands still: no time, no physics
+            self.clock_frozen_polls -= 1
+            return
         self.t += DT
         self.n += 1
         self.counter = (self.counter + 1) & 0xFF
@@ -127,6 +132,13 @@ class Model:
             if "wrong_error_after_clear" in self.u:
                 self.last_seq, self.cmd_result = self.host_seq, R_FAULT
                 return
+            if "extra_command_after_clear" in self.u:     # the move is answered R_FAULT; a second command goes out at
+                self.u.discard("extra_command_after_clear")              # once, is answered R_OK and starts the lift
+                self.last_seq, self.cmd_result = self.host_seq, R_FAULT
+                self.get_script = [self.status()]               # the frame that answered the move, read once
+                self.host_seq = (self.host_seq + 1) & 0xFF
+                self.last_seq, self.cmd_result = self.host_seq, self._move(value)
+                return
         if value == -3:
             result = self._clear()
         elif value == -1:
@@ -173,6 +185,15 @@ class Model:
                 self.homing = 0.0
             if "late_status_restores_position" in self.u:
                 self.pos_valid = self.homed = True
+            if "clock_stops_after_clear" in self.u:
+                self.clock_frozen_polls = 900               # about the wall limit of the 1.67 s window
+        if "clear_frame_reports_position" in self.u and not self.faults:
+            self.u.discard("clear_frame_reports_position")
+            self.last_seq, self.cmd_result = self.host_seq, R_OK
+            real = self.status()
+            bad = dict(real, flags=1 | 64, position_mm=32.0)              # valid position, homed, no fault: wrong
+            faulted = dict(real, flags=32 | 64 | 128, position_mm=None)   # the frame after it: faulted, no position
+            self.get_script = [bad, bad, faulted, faulted, faulted]   # what the host shows to the next reads
         return R_CLEAR_UNMET if self.faults else R_OK
 
     # --- what the scenarios read
@@ -184,6 +205,8 @@ class Model:
                 "cmd_result": self.cmd_result, "permit_rx_count": self.n}
 
     def status(self):
+        if self.get_script:
+            return dict(self.get_script.pop(0))
         if self.frozen is not None and self.t >= self.frozen_until:
             self.frozen = None
         if self.frozen is not None:
@@ -259,8 +282,12 @@ def run(scenario, faults=()):
             return model.t
 
         def wait(self, condition, sim_s, what="", step=0.02):
-            start = model.t
+            start, polls = model.t, 0
+            wall_limit = int(sim_s / DT) * 2 + 500                # the rig's wall limit, in polls of a stopped clock
             while True:
+                polls += 1
+                if polls > wall_limit:
+                    return False
                 try:
                     if condition():
                         return True

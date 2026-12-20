@@ -229,8 +229,10 @@ The windows in which a scenario watches for a lift that moves again by itself ar
 lift needs at full speed to pass the 3 mm motion threshold, 1.67 s of Gazebo time. Each log records the window. The lift
 is sampled every 5 ms through the whole window (and, in `scn19`, from the clear on): a move that goes and comes back inside
 it counts as motion, and in `scn19` HOMING seen at any time counts as a rehome. Every command whose result a check reads
-is sent with `_lift_answer`, which waits for the CTL-017's answer to that command (the host's sequence number back in TPDO1
-`last_seq`, within 3 s of Gazebo time); no answer fails the run.
+is sent with `_lift_answer`, which waits for the CTL-017's answer to that command (the TPDO1 frame whose `seq` and
+`last_seq` are the command's sequence number, within one budget of 3 s of Gazebo time) and reads the result from that frame
+only; no answer fails the run. A window that did not elapse in full in Gazebo time fails the run, and the checks after a
+clear read the frame they matched, not a later one.
 
 CTL-017 faults that no lift scenario covers: F01, F02, F04, F06, F07, F08 and F09. F02 appeared only as a side effect, in
 the first CI run of RC2-D03: the move back after the stall started from a count that had lost the travel of the stall, and
