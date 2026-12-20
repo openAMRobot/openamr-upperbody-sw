@@ -51,11 +51,18 @@ def feed_odom(guard, now, linear=(0.0, 0.0, 0.0), angular=(0.0, 0.0, 0.0)):
     guard.on_odometry(linear, angular, now)
 
 
+def feed_odom_steady(guard, start, end):
+    """Stopped odometry every 0.05 s from `start` to `end`, so it never goes stale in between."""
+    steps = max(1, int(round((end - start) / 0.05)))
+    for i in range(steps + 1):
+        feed_odom(guard, start + (end - start) * i / steps)
+
+
 def all_good(guard=None, now=T0):
     """A guard whose every input says 'safe', the base stopped since well before `now`."""
     guard = guard or logic()
-    feed_odom(guard, now - 2.0 * lg.DEFAULTS["base_stopped_hold_s"])
-    feed_odom(guard, now)
+    # fresh samples: a gap longer than state_timeout_s would restart the hold
+    feed_odom_steady(guard, now - 2.0 * lg.DEFAULTS["base_stopped_hold_s"], now)
     feed_arms(guard, now)
     return guard
 
@@ -147,7 +154,7 @@ def test_freshness_is_per_joint_so_other_joints_on_the_same_topic_do_not_keep_th
     for side in lg.SIDES:
         joints = lg.ARM_JOINTS[side]
         guard.on_controller_state(side, joints, [PARK[side][j] for j in joints], [0.0] * 7, later)
-    feed_odom(guard, later)
+    feed_odom_steady(guard, T0, later)   # only the arm state goes stale
     assert guard.evaluate(later) == (lg.ARM_STATE_STALE,)
 
 
@@ -157,7 +164,7 @@ def test_a_stale_controller_state_blocks_even_with_fresh_joints():
     for side in lg.SIDES:
         joints = lg.ARM_JOINTS[side]
         guard.on_joint_state(joints, [PARK[side][j] for j in joints], later)
-    feed_odom(guard, later)
+    feed_odom_steady(guard, T0, later)   # only the arm state goes stale
     assert guard.evaluate(later) == (lg.ARM_STATE_STALE,)
 
 
@@ -267,6 +274,51 @@ def test_the_base_must_stay_stopped_for_the_hold_time_and_moving_restarts_it():
     feed_odom(guard, t + 0.2)
     feed_arms(guard, t + 0.2)
     assert guard.evaluate(t + 0.2) == (lg.BASE_MOVING,), "a movement restarts the hold"
+
+
+def test_time_without_fresh_odometry_does_not_count_toward_the_hold():
+    """The base stopped for the full hold, then odometry went stale. The first stopped sample after ODOM_STALE restarts the
+    hold: the lift stays blocked until a full hold of fresh stopped samples has elapsed (review of #189)."""
+    hold, timeout = lg.DEFAULTS["base_stopped_hold_s"], lg.DEFAULTS["state_timeout_s"]
+    guard = logic()
+    feed_arms(guard, T0)
+    feed_odom(guard, T0)
+    t = T0 + hold
+    feed_arms(guard, t)
+    feed_odom(guard, t)
+    assert guard.evaluate(t) == ()
+    gone = t + 3.0 * timeout
+    feed_arms(guard, gone)
+    assert guard.evaluate(gone) == (lg.ODOM_STALE,)
+    back = gone + 0.01
+    feed_arms(guard, back)
+    feed_odom(guard, back)
+    assert guard.evaluate(back) == (lg.BASE_MOVING,), "the first sample after ODOM_STALE must restart the hold"
+    step = min(0.05, timeout / 2.0)
+    now = back
+    while now + step < back + hold:
+        now += step
+        feed_arms(guard, now)
+        feed_odom(guard, now)
+        assert guard.evaluate(now) == (lg.BASE_MOVING,), f"blocked until the full hold, {now - back:.2f} s of {hold} s"
+    done = back + hold
+    feed_arms(guard, done)
+    feed_odom(guard, done)
+    assert guard.evaluate(done) == ()
+
+
+def test_a_sample_after_a_backward_clock_restarts_the_hold():
+    hold = lg.DEFAULTS["base_stopped_hold_s"]
+    guard = logic()
+    feed_arms(guard, T0)
+    feed_odom(guard, T0)
+    earlier = T0 - 1.0
+    feed_arms(guard, earlier)
+    feed_odom(guard, earlier)
+    later = earlier + hold / 2.0
+    feed_arms(guard, later)
+    feed_odom(guard, later)
+    assert guard.evaluate(later) == (lg.BASE_MOVING,)
 
 
 # --- the switch, the order, the status --------------------------------------------------------------------------------------------------
