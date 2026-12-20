@@ -5,6 +5,19 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (20 Dec 2026; PROPOSED, RC2-D03 part 1, review of `aee4de4`; simulation only)
+
+- `_lift_answer` matches the answer frame exactly: the host sends the command with the next sequence number, and the
+  result is the `cmd_result` of the TPDO1 frame whose `seq` and `last_seq` are that number, copied when it is read, never a
+  later frame's. One 3 s budget of Gazebo time covers the whole wait.
+- A no-motion window that did not elapse in full in Gazebo time (a stopped clock ends the wait on its wall limit) fails the
+  run.
+- `scn19` and `scn20` read the position and the homed flag from the very frame they matched after the clear, not from a
+  later read.
+- `test_lift_fault_regressions.py`: three more cases end FAIL (a later command's R_OK frame after the move's R_FAULT, a
+  stopped clock in the window, a clear frame that reports 32 mm and homed followed by a faulted one); each passed or gave
+  the #177 XFAIL on `aee4de4`.
+
 ### Changed (20 Dec 2026; PROPOSED, RC2-D03 part 1, review of `95e0f0f`; simulation only)
 
 - `scn19`: the position command after the clear has to be answered. The scenario waits for the CTL-017's answer to that

@@ -258,9 +258,20 @@ def test_every_no_motion_check_reads_the_watch_and_every_command_answer_is_requi
     stall = ast.unparse(lift_function("lift_stall"))
     assert "log.require(result is not None, 'stall: the CTL-017 did not answer the position command after the clear" in stall
     assert "refused or accepted" in stall
+    helpers = {node.name: node for node in ast.parse(source("openamrobot_build1_scene", "scenarios.py")).body
+               if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    answer = ast.unparse(helpers["_lift_answer"])
+    assert answer.count("_status_frame(") == 1 and "rig.wait(" not in answer, "one 3 s budget for the answer, one matched frame"
+    assert "f['seq'] == seq and f['last_seq'] == seq" in answer and "seq = before + 1 & 255" in answer
+    window = ast.unparse(helpers["_LiftWatch"])
+    assert "log.require(elapsed >= sim_s" in window, "a window that did not elapse in Gazebo time must fail the run"
+    for name in LIFT_SCENARIOS:
+        assert "watch.window(window, " in ast.unparse(lift_function(name))
+        assert re.search(r"watch\.window\(window, [^)]*, log\)", ast.unparse(lift_function(name))), name
     supply = ast.unparse(lift_function("lift_hall_supply"))
+    assert "after = _status_frame(" in supply and "after = rig.get(status)" not in supply
     assert "not rig.get(status)['inputs'] & LIFT_IN_HALL_SUPPLY" in supply
-    assert "rig.get(status)['last_seq'] == clear_seq" in supply
+    assert "f['last_seq'] == clear_seq" in supply
     assert "stop_from_hall(" in ast.unparse(lift_function("lift_faults"))
     assert "count_minus_travel(" in ast.unparse(lift_function("lift_faults"))
 
