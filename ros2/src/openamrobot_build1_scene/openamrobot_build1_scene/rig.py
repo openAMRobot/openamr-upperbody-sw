@@ -566,7 +566,7 @@ class Rig:
         status, _ = self.lift_trajectory(stop, sim_s)
         return self.succeeded(status) and self.lift_at(stop)
 
-    def wait_permit_fresh_after_grant(self, sim_s=3.0, emulator="/sil/lift/emulator_state"):
+    def wait_permit_fresh_after_grant(self, sim_s=3.0, emulator="/sil/lift/emulator_state", sample=None):
         """Call right after lift_permit(True). -> True when the CTL-017 emulator holds a fresh permit given after it.
 
         The emulator publishes its state every 0.05 s of Gazebo time, so the cached state can be older than the grant.
@@ -576,15 +576,18 @@ class Rig:
         sequence number, which the CTL-017 does not execute again, and the lift stayed at stop 0 without a fault for 60 s.
         So the condition is read only from the second state message that arrives after the call: the first can be on
         its way from before the grant. This only waits; it changes neither the permit nor the emulator's gate."""
-        return self.wait_permit_state(True, sim_s, "permit fresh after the grant", emulator)
+        return self.wait_permit_state(True, sim_s, "permit fresh after the grant", emulator, sample)
 
-    def wait_permit_state(self, fresh, sim_s=3.0, what=None, emulator="/sil/lift/emulator_state"):
+    def wait_permit_state(self, fresh, sim_s=3.0, what=None, emulator="/sil/lift/emulator_state", sample=None):
         """Call right after a change of the permit (lift_permit, permit_silent). -> True when the CTL-017 emulator reports
         permit_fresh == `fresh` in a state message that arrived after the call: the second one, since the first can be on
-        its way from before the change (wait_permit_fresh_after_grant). Never the cached state. Only waits."""
+        its way from before the change (wait_permit_fresh_after_grant). Never the cached state. Only waits.
+        `sample`, when given, is called at every poll (scenarios._LiftWatch.sample, which returns False)."""
         after = self.count(emulator)
-        return self.wait(lambda: self.count(emulator) >= after + 2 and bool(self.get(emulator)["permit_fresh"]) == fresh,
-                         sim_s, what or ("permit fresh" if fresh else "permit withdrawn") + " after the change")
+        sample = sample or (lambda: False)
+        return self.wait(lambda: sample() or (self.count(emulator) >= after + 2 and bool(self.get(emulator)["permit_fresh"]) == fresh),
+                         sim_s, what or ("permit fresh" if fresh else "permit withdrawn") + " after the change",
+                         step=0.005 if sample else 0.02)
 
     def lift_at(self, stop, settle_sim_s=1.0):
         """True when /joint_states shows lift_joint within LIFT_STOP_TOLERANCE_M of the stop, waiting up to settle_sim_s."""
