@@ -66,6 +66,15 @@ def test_the_workflow_reads_the_pins_file_and_fails_on_blocked():
     assert names == listed, f"scenario tests and workflow groups differ: {sorted(names ^ listed)}"
 
 
+def test_scene_dispatches_do_not_share_waiting_slots():
+    concurrency = yaml.safe_load(read(WORKFLOW))["jobs"]["scene"]["concurrency"]
+    assert concurrency["group"] == (
+        "build1-scene-${{ matrix.name }}-${{ github.ref }}-"
+        "${{ github.event_name == 'workflow_dispatch' && github.run_id || 'pr' }}"
+    )
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+
+
 def test_every_scenario_test_is_registered_with_a_timeout():
     cmake = read(package_path("CMakeLists.txt"))
     registered = dict(re.findall(r"(scn\d\d_\w+):(\d+)", cmake))
