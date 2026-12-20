@@ -160,7 +160,11 @@ The single-writer map records that `openarm_*_finger_joint2` has no physics cons
   can fail).
 - Isaac Sim: the importer's mimic joint. The job asserts `parse_mimic` and the leader, multiplier and offset. `check_usd.py` asserts
   `PhysxMimicJointAPI`, its reference joint and gearing on the USD; its self-test fails a USD without the API. The import itself is
-  BLOCKED here.
+  BLOCKED here. **Declared difference (rc.2):** Isaac Sim 5.1's importer widens each follower's limits, by 9 degrees at each end on
+  the OpenArm `finger_joint2` (#180). The leaders' limits stay exact and bound the followers through the mimic, so a follower passes
+  `usd.joint_limit_mimic_follower` when its USD range contains the URDF range, and the widening is printed by `check_usd.py` and
+  `parity_report.py`. A follower narrower than the URDF range, or a leader that differs, fails. Writing the URDF limits back on the
+  followers needs an Isaac run at the limit first; it is left for after rc.2.
 
 ## Parity tests
 
@@ -361,19 +365,29 @@ source /opt/ros/jazzy/setup.bash
 ```
 
 ```bash
-docker run --rm --gpus all -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -v "$PWD":/work -w /work --entrypoint /isaac-sim/python.sh nvcr.io/nvidia/isaac-sim:5.1.0 simulation/tools/isaac_generate_usd.py --job build/sim/bp000/isaac/isaac_job.json
+chmod a+rwx build/sim/bp000/isaac   # the image runs as uid 1234 and writes the USD next to the job
+```
+
+```bash
+docker run --rm --gpus all -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -v "$PWD":"$PWD" -w "$PWD" --entrypoint /isaac-sim/python.sh nvcr.io/nvidia/isaac-sim:5.1.0 simulation/tools/isaac_generate_usd.py --job build/sim/bp000/isaac/isaac_job.json
 ```
 
 ```bash
 .venv/bin/python simulation/tools/check_usd.py --job build/sim/bp000/isaac/isaac_job.json --platform-sw <pin checkout> --openarm-description <pin checkout> --json build/sim/bp000/isaac/check_usd.json
 ```
 
-The importer URDF uses absolute mesh paths under the checkouts, so the container must see them at the same paths (keep the checkouts
-inside the repository directory, or mount them at the same path). `isaac_generate_usd.py` sets every importer setting of the job and
+The importer URDF uses absolute mesh paths under the checkouts, so the container must see them at the same paths: mount the
+repository at its own path (`-v "$PWD":"$PWD"`, not `/work`), and keep the checkouts inside it or mount them at their paths too
+(both seen on the first GPU run, #180). The script exits 1 on any result other than "written" (#181) and writes
+`isaac_import_log.json` either way. If that log cannot be written (a job folder the container cannot write, which is why the
+`chmod a+rwx` step is there), or any other error escapes, it also exits 1, and the result goes to stderr. `isaac_generate_usd.py` sets every importer setting of the job and
 stops if the installed importer lacks one of `merge_fixed_joints`, `fix_base`, `import_inertia_tensor`, `self_collision`,
-`parse_mimic`. It then writes drives (angular stiffness and damping per degree, as USD physics defines them), armature and 1500
-physics steps per second, and records the expansion hash in the USD layer. `check_usd.py` re-expands from the pins, checks the job
+`parse_mimic`. It then writes drives (angular stiffness and damping per degree, as USD physics defines them) and armature, defines the
+physics scene with 1500 steps per second and the job's gravity (Isaac Sim 5.1's importer writes none on the robot asset, #180;
+more than one is an error), and records the expansion hash in the USD layer, which `check_usd.py` requires. `check_usd.py` re-expands from the pins, checks the job
 belongs to that expansion, and compares links, frames, masses, CoM, inertias, joints, limits, drives, armature, mimic and the scene.
+When several prims carry a link's name (the importer's payload repeats the root link one level down), the link is the one prim that
+joints target; joint bodies are compared by full prim path.
 For CI, set the repository variable `ISAAC_GPU_RUNNER` to a GPU runner label; the `isaac` job then runs there.
 
 ## Prior work
