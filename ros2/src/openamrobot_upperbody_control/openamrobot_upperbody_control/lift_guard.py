@@ -185,13 +185,16 @@ class LiftGuardLogic:
 
     def on_odometry(self, linear, angular, now):
         """nav_msgs/Odometry twist: `linear` and `angular` are (x, y, z). The base counts as stopped when the norm of each is strictly below
-        its threshold; it must stay so for base_stopped_hold_s before the lift may move. A NaN is not stopped."""
+        its threshold; it must stay so for base_stopped_hold_s before the lift may move. A NaN is not stopped.
+        Time with no fresh odometry does not count toward the hold: the first sample after the odometry was stale (older than
+        state_timeout_s, or from a clock that went backwards) restarts it, stopped or not (review of #189)."""
         linear_speed = math.sqrt(sum(float(v) * float(v) for v in linear))
         angular_speed = math.sqrt(sum(float(v) * float(v) for v in angular))
         stopped = linear_speed < self.config["base_linear_speed_max"] and angular_speed < self.config["base_angular_speed_max"]
+        gap = self._odom_received is None or self._stale(self._odom_received, now)
         if not stopped:
             self._stopped_since = None
-        elif self._stopped_since is None:
+        elif self._stopped_since is None or gap:
             self._stopped_since = now
         self._odom_received = now
 
