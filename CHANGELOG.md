@@ -15,6 +15,37 @@ All notable changes to this repository. Evidence for the description is static a
   module into an installed layout with a fake ament index. On the old module the installed-layout test fails. No gate,
   threshold or mission behaviour changed; CI's source-tree path is unchanged.
 
+### Fixed (18 Dec 2026; Isaac Sim USD import, #180 and #181)
+
+- `isaac_generate_usd.py` defines the physics scene from the job (`/physicsScene`, the job's gravity and 1500 steps per
+  second) when the stage has none. Isaac Sim 5.1's URDF importer writes the robot as an asset with no physics scene, so the
+  first GPU run stopped with "expected one physics scene, found 0" (#180). More than one scene is still an error. The scene
+  and the expansion stamp come from the new `openamr_sim/usd_scene.py`, which needs only pxr.
+- `isaac_generate_usd.py` exits 1 for any result other than "written". `SimulationApp.close()` had ended the process with
+  0 on every failure (#181); a failure now leaves before it. Test: an Isaac stand-in whose `close()` exits 0; the script at
+  `a2426e0` exits 0 with it on a failed import, this one exits 1.
+- `isaac_generate_usd.py` also exits 1 when `isaac_import_log.json` cannot be written, and on any other error that escapes
+  `main()`. In the exact-candidate GPU run a read-only job folder made the log write raise before the exit, and Kit's
+  shutdown turned that into exit 0 (#181). The Isaac stand-in in the tests now exits 0 after an uncaught exception, as Kit
+  does (with a control); a blocked log write and a job without its hash each exit 1, and both exit 0 with the previous script.
+- `check_usd` identifies a link prim by the joints that target it when several prims carry the link's name. Isaac Sim
+  5.1's payload repeats the root link one level down (`/openamrobot/base_footprint/base_footprint`), which failed
+  `usd.link` although nothing in the model differs (#180). Exactly one of the same-named prims must be a joint's
+  `body0`/`body1`, or the check still fails, and `usd.joint_bodies` now compares full prim paths against the prims the
+  link checks used. Tests: an untargeted duplicate passes; a joint targeting the empty duplicate fails on its mass;
+  both targeted fails `usd.link`.
+- Declared difference for rc.2: a mimic follower's joint limits in the USD may be wider than the URDF's (Isaac Sim 5.1 widens
+  the OpenArm `finger_joint2` by 9 degrees at each end, #180). `check_usd` checks the followers as
+  `usd.joint_limit_mimic_follower`: the USD range must contain the URDF range, and the widening is listed under `declared` in
+  the report and printed by `check_usd.py` and `parity_report.py`. Leaders and all other joints keep the exact `usd.joint_limit`.
+  Tests: a 9-degree widening passes and is declared; a follower narrower at either end, a widened leader and a widened
+  ordinary joint fail. Writing the limits back is left for after rc.2, with an Isaac run at the limit as its evidence.
+- `check_usd.py` also requires the expansion stamp in the USD's root layer (`usd.expansion_stamp`), so the importer's raw
+  output, or a USD of another expansion, cannot pass.
+- `docs/simulators.md` and the script's usage: the output folder must be writable for the image's user (uid 1234), and
+  the repository is mounted at its own path, because the job's URDF names the meshes by absolute path (both seen in #180).
+- Not run on a GPU here. Tests: 7 new in `test_isaac.py`; `simulation/tests` 182 passed, 2 xfailed.
+
 ### Fixed (16 Dec 2026; Baseline 1 retreat, rc.2 R1)
 
 - The forward stage of the retreat is a FollowPath goal to controller_server: a straight 0.30 m path in the odom frame
