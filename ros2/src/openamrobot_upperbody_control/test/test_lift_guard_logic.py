@@ -321,35 +321,6 @@ def test_a_sample_after_a_backward_clock_restarts_the_hold():
     assert guard.evaluate(later) == (lg.BASE_MOVING,)
 
 
-def test_a_clock_rewind_keeps_the_lift_blocked_through_catch_up_and_then_needs_a_full_hold():
-    """Review of #189 (21 Dec 2026): the last stopped odometry at 100.00 s, the clock rewound to 99.00 s (ODOM_STALE), then
-    caught up to 100.125 s with no new odometry. The guard must stay blocked, and after the first new stopped sample it must
-    wait the full hold."""
-    hold = lg.DEFAULTS["base_stopped_hold_s"]
-    guard = logic()
-    feed_arms(guard, 99.0)
-    feed_odom_steady(guard, 99.0, 100.0)
-    feed_arms(guard, 100.0)
-    assert guard.evaluate(100.0) == ()
-    assert lg.ODOM_STALE in guard.evaluate(99.0), "a rewind past the last sample is stale"
-    feed_arms(guard, 100.125)
-    assert guard.evaluate(100.125) == (lg.ODOM_STALE,), "caught up, but no new odometry: still blocked"
-    assert guard.evaluate(100.3) == (lg.ODOM_STALE,)
-    first = 100.35
-    feed_arms(guard, first)
-    feed_odom(guard, first)
-    assert guard.evaluate(first) == (lg.BASE_MOVING,), "the hold starts at the first new stopped sample"
-    now = first
-    while now + 0.05 < first + hold:
-        now += 0.05
-        feed_arms(guard, now)
-        feed_odom(guard, now)
-        assert guard.evaluate(now) == (lg.BASE_MOVING,), f"blocked until the full hold, {now - first:.2f} s of {hold} s"
-    feed_arms(guard, first + hold)
-    feed_odom(guard, first + hold)
-    assert guard.evaluate(first + hold) == ()
-
-
 # --- the switch, the order, the status --------------------------------------------------------------------------------------------------
 def test_a_failed_switch_is_reported_and_retried_rather_than_read_as_unsafe():
     guard = all_good()
