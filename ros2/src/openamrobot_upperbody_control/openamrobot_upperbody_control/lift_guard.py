@@ -153,6 +153,7 @@ class LiftGuardLogic:
         self._goal_statuses = {side: frozenset() for side in SIDES}
         self._odom_received = None
         self._stopped_since = None
+        self._odom_rewound = False     # the clock went back past the last odometry sample: stale until a new sample
         self.switch_failed = False
 
     # --- inputs ---------------------------------------------------------------------------------------------------------------------------
@@ -197,6 +198,7 @@ class LiftGuardLogic:
         elif self._stopped_since is None or gap:
             self._stopped_since = now
         self._odom_received = now
+        self._odom_rewound = False
 
     # --- the decision ---------------------------------------------------------------------------------------------------------------------
     def _stale(self, received, now):
@@ -204,8 +206,14 @@ class LiftGuardLogic:
         return not (0.0 <= age <= self.config["state_timeout_s"])       # a clock that went backwards counts as stale, as does a NaN
 
     def evaluate(self, now):
-        """The blocking codes at `now`, in CODE_ORDER. Empty: the lift may move."""
+        """The blocking codes at `now`, in CODE_ORDER. Empty: the lift may move.
+        A clock that goes back past the last odometry sample latches ODOM_STALE and drops the hold: when the clock catches up
+        again, that old sample still counts as stale. Only a new sample clears it, and the hold then starts from the first
+        new stopped sample (review of #189, 21 Dec 2026)."""
         codes = set()
+        if self._odom_received is not None and not now >= self._odom_received:
+            self._odom_rewound = True
+            self._stopped_since = None
         tolerance = self.config["stowed_tolerance"]
         for side in SIDES:
             joints = ARM_JOINTS[side]
@@ -225,7 +233,7 @@ class LiftGuardLogic:
                 codes.add(ARM_TRAJECTORY_ACTIVE[side])
         if self._odom_received is None:
             codes.add(ODOM_MISSING)
-        elif self._stale(self._odom_received, now):
+        elif self._odom_rewound or self._stale(self._odom_received, now):
             codes.add(ODOM_STALE)
         elif self._stopped_since is None or not (now - self._stopped_since >= self.config["base_stopped_hold_s"]):
             codes.add(BASE_MOVING)
