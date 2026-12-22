@@ -5,6 +5,22 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (22 Dec 2026; PROPOSED, RC2-D03 part 1, review of `4075c69`; simulation only)
+
+- `scn20` and `scn19` read the clear through `_clear_frame`: the clear's own answer frame when it is R_OK with F_FAULT off,
+  otherwise the first later frame of that clear that is. A clear answered with another result, or no frame that qualifies,
+  fails the run, and the position and homed rows are left unscored.
+- `scn19` scores the fault rows only once the CTL-017 node logs the stall injection applied, and the F03 latch row only once
+  it logs `stall-clear` applied (`rig.injection_count`, from `/rosout`).
+- `scn19`: the position command after the clear counts as accepted only with R_OK and the drive on toward that move; the
+  stop after it must be answered R_OK.
+- A no-motion window also needs fresh lift readings all through it (no gap over 0.1 s of Gazebo time).
+- `scn18`, `scn19` and `scn20` stop the lift (when the drive is on or the scenario raised) and withdraw the permit on every
+  exit, a failed check or an error included.
+- `test_lift_fault_regressions.py`: eleven more cases, among them a clear answer frame that is bad only once. Ten of them
+  fail on `4075c69` (it passed, gave the #177 XFAIL, failed for another reason or left the permit on); the eleventh checks
+  that a clean `scn19` and `scn20` still end with the permit off.
+
 ### Changed (20 Dec 2026; PROPOSED, RC2-D03 part 1, review of `aee4de4`; simulation only)
 
 - `_lift_answer` matches the answer frame exactly: the host sends the command with the next sequence number, and the

@@ -45,6 +45,14 @@ def test_the_177_rows_are_the_only_xfail_and_never_a_pass():
     ("extra_command_after_clear", "answered with cmd_result 3"),
     # review of aee4de4, point 2: a stopped Gazebo clock ends the window on its wall limit; a short window fails
     ("clock_stops_after_clear", "of the 1.667 s window elapsed in Gazebo time"),
+    # review of 4075c69, point 2: the stall, and later its removal, must be seen applied by the CTL-017 node
+    ("stall_lost", "did not report the stall injection applied"),
+    ("stall_clear_lost", "did not report stall-clear applied"),
+    # review of 4075c69, point 3: an accepted command needs R_OK and the drive from that move; STOP needs its own R_OK
+    ("drive_not_from_move", "neither a refusal for the position"),
+    ("stop_dropped_after_clear", "the stop after the accepted position command was answered with cmd_result None"),
+    # review of 4075c69, point 4: lift readings that stop in a window leave it unproven, not motion-free
+    ("readings_stop_after_clear", "were not fresh through the window"),
     # the pinned model's own gap, as a control: an F03 that invalidates the position is an unexpected pass
     ("f03_invalidates", "XPASS"),
 ])
@@ -58,13 +66,17 @@ def test_scn19_fails(fault, expected):
     # review point 3: the Hall supply must be seen low before it is seen high again
     ("hall_input_stuck_high", "did not report the Hall supply low"),
     # review point 3: after the CLEAR, only a host status newer than the clear counts; the old fault frame does not
-    ("stale_status_after_clear", "no /sil/lift/status frame newer than the clear"),
+    ("stale_status_after_clear", "did not answer the clear-fault command"),
     ("late_status_restores_position", "hall_supply_position_reported_after_clear = True"),
     ("late_status_restores_position", "hall_supply_homed_after_clear = True"),
     # review of aee4de4, point 3: the checks read the clear frame they matched, not the next frame (32 mm and homed, then
     # a faulted frame with no position)
     ("clear_frame_reports_position", "hall_supply_position_reported_after_clear = True"),
     ("clear_frame_reports_position", "hall_supply_homed_after_clear = True"),
+    # review of 4075c69, point 1: the clear's own answer frame is the one scored, even when the bad frame shows only once
+    ("clear_answer_bad_once", "hall_supply_position_reported_after_clear = True"),
+    ("clear_answer_bad_once", "hall_supply_homed_after_clear = True"),
+    ("clear_answer_not_ok", "the clear-fault command was answered with cmd_result 7, not R_OK"),
 ])
 def test_scn20_fails(fault, expected):
     result, reason, _ = run("scn20_lift_hall_supply", fault)
@@ -80,3 +92,21 @@ def test_scn18_fails(fault, expected):
     result, reason, text = run("scn18_lift_faults", fault)
     assert result == "FAIL", reason
     assert expected in text
+
+
+@pytest.mark.parametrize("scenario, fault", [("scn18_lift_faults", "resume"), ("scn19_lift_stall", "stall_lost"),
+                                             ("scn20_lift_hall_supply", "clear_answer_not_ok"),
+                                             ("scn19_lift_stall", None), ("scn20_lift_hall_supply", None)])
+def test_the_lift_is_stopped_and_the_permit_withdrawn_on_exit(scenario, fault):
+    # review of 4075c69, point 5: whatever the scenario ends on, the drive is off and the permit withdrawn
+    _, _, text = run(scenario, *([fault] if fault else []))
+    end = [line for line in text.splitlines() if line.startswith("STAND-IN END")][-1]
+    assert "drive_on=False" in end and "permit_on=False" in end, end
+
+
+def test_no_qualifying_clear_frame_leaves_the_rows_unscored():
+    # review of 4075c69, point 1: with no clear frame that qualifies, the run fails and the two rows are not scored
+    result, reason, text = run("scn20_lift_hall_supply", "clear_answer_not_ok")
+    assert result == "FAIL", reason
+    assert "hall_supply_position_reported_after_clear" not in text
+    assert "hall_supply_homed_after_clear" not in text
