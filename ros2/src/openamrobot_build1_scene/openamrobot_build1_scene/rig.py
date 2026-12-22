@@ -23,6 +23,7 @@ import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
+from rcl_interfaces.msg import Log as RosLog
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -46,6 +47,7 @@ LIFT_MIN_RTF = 0.55
 # The baseline lock the results name (rule 1 of run_profiles.md). A proposal held in audits, not a release pin.
 BASELINE_LOCK = "audits audit/2026-09-28 at be17653, digital-twin/phase1/digital_twin.lock.yaml of 2026-11-15 (Proposed)"
 FINGERS = "/build1/ground_truth/finger_joint_states"
+CTL017_NODE = "sil_ctl017"       # the openamrobot_sil CTL-017 node: it logs "injected <name>" once it has applied a /sil/lift/inject
 
 JSON_TOPICS = ("/sil/drive/status", "/sil/drive/emulator_state", "/sil/lift/status", "/sil/lift/emulator_state",
                "/sil/bms/status", "/sil/bms/emulator_state", "/build1/rtf_stats", "/sil/fw/status")
@@ -190,6 +192,9 @@ class Rig:
         self.node.create_subscription(String, "/build1/planning_scene/objects",
                                       lambda m: self._store("/build1/planning_scene/objects", m.data), latched)
         self.node.create_subscription(String, "/build1/run_info", lambda m: self._store("/build1/run_info", self._json(m)), latched)
+        self.injections = {}             # CTL-017 injection name -> how many times the node logged "injected <name>" on /rosout
+        self.node.create_subscription(RosLog, "/rosout", self._on_rosout,
+                                      QoSProfile(depth=1000, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.devices = True              # set from /build1/run_info in wait_ready
         self.physics = "/sim/joint_states"
         self.plant_switches = 0
@@ -234,6 +239,18 @@ class Rig:
     def get(self, topic):
         with self.lock:
             return self.last.get(topic)
+
+    def _on_rosout(self, msg):
+        if msg.name.split(".")[-1] == CTL017_NODE and msg.msg.startswith("injected "):
+            name = msg.msg[len("injected "):].strip()
+            with self.lock:
+                self.injections[name] = self.injections.get(name, 0) + 1
+
+    def injection_count(self, name):
+        """How many times the CTL-017 node has logged that it applied the injection `name` (its own "injected <name>" line on /rosout):
+        the evidence that an injection reached the emulator, not only that it was published."""
+        with self.lock:
+            return self.injections.get(name, 0)
 
     def age(self, topic):
         """Wall seconds since the last message on `topic`, or None."""
@@ -304,9 +321,13 @@ class Rig:
         message = self.get(topic)
         return getattr(message, field)[list(message.name).index(name)]
 
+    def lift_truth_topic(self):
+        """The topic the lift position in the physics is read from."""
+        return "/sil/gz/joint_states" if self.devices else "/arm/joint_states"
+
     def lift_truth(self):
         """The lift position in the physics."""
-        return self.joint("lift_joint", "/sil/gz/joint_states" if self.devices else "/arm/joint_states")
+        return self.joint("lift_joint", self.lift_truth_topic())
 
     def physics_joint(self, name, field="position"):
         """A joint of the plant: /sim/joint_states with devices, the simulator's own broadcaster without."""

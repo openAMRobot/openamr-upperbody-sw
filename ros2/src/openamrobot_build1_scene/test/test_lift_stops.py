@@ -269,9 +269,18 @@ def test_every_no_motion_check_reads_the_watch_and_every_command_answer_is_requi
         assert "watch.window(window, " in ast.unparse(lift_function(name))
         assert re.search(r"watch\.window\(window, [^)]*, log\)", ast.unparse(lift_function(name))), name
     supply = ast.unparse(lift_function("lift_hall_supply"))
-    assert "after = _status_frame(" in supply and "after = rig.get(status)" not in supply
+    assert "after = _clear_frame(" in supply and "after = rig.get(status)" not in supply
+    clear = ast.unparse(helpers["_clear_frame"])
+    assert "answer['cmd_result'] != LIFT_R_OK" in clear and "log.require(False" in clear, "the clear's own OK, or the run fails"
+    assert "rig.lift_truth_topic()" in window and "rig.count(topic)" in window and "LIFT_READING_GAP_MAX_S" in window, "fresh lift readings"
+    stall = ast.unparse(lift_function("lift_stall"))
+    assert "rig.injection_count('stall')" in stall and "rig.injection_count('stall-clear')" in stall
+    for name in LIFT_SCENARIOS:
+        assert any(ast.unparse(d) == "_lift_scenario" for d in lift_function(name).decorator_list), name
+    exit_ = ast.unparse(helpers["_lift_scenario"])
+    assert "finally:" in exit_ and "rig.lift_permit(False)" in exit_ and "LIFT_STOP_COMMAND" in exit_
     assert "not rig.get(status)['inputs'] & LIFT_IN_HALL_SUPPLY" in supply
-    assert "f['last_seq'] == clear_seq" in supply
+    assert "f['last_seq'] == clear_seq" in ast.unparse(helpers["_clear_frame"])
     assert "stop_from_hall(" in ast.unparse(lift_function("lift_faults"))
     assert "count_minus_travel(" in ast.unparse(lift_function("lift_faults"))
 

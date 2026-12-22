@@ -231,8 +231,15 @@ is sampled every 5 ms through the whole window (and, in `scn19`, from the clear 
 it counts as motion, and in `scn19` HOMING seen at any time counts as a rehome. Every command whose result a check reads
 is sent with `_lift_answer`, which waits for the CTL-017's answer to that command (the TPDO1 frame whose `seq` and
 `last_seq` are the command's sequence number, within one budget of 3 s of Gazebo time) and reads the result from that frame
-only; no answer fails the run. A window that did not elapse in full in Gazebo time fails the run, and the checks after a
-clear read the frame they matched, not a later one.
+only; no answer fails the run. A window that did not elapse in full in Gazebo time fails the run, and so does a window in
+which the lift readings on the Gazebo joint topic stop or leave a gap of more than 0.1 s of Gazebo time: without readings it
+proves nothing about motion. The checks after a clear read the clear's own answer frame when that frame is R_OK with F_FAULT
+off, or else the first later frame of that clear that is; a clear answered with anything but R_OK, or no frame that
+qualifies, fails the run and leaves those rows unscored. In `scn19` the fault rows count only once the CTL-017 node logs the
+stall injection applied (`injected stall` on `/rosout`), and the F03 latch row only once it logs `injected stall-clear`; a
+position command after the clear counts as accepted only with R_OK and the drive on toward that move, and the stop that
+follows must be answered R_OK. Whatever ends `scn18`, `scn19` or `scn20` (a failed check or an error), the scenario stops
+the lift when the drive is on or the scenario raised, and withdraws the permit before it returns.
 
 CTL-017 faults that no lift scenario covers: F01, F02, F04, F06, F07, F08 and F09. F02 appeared only as a side effect, in
 the first CI run of RC2-D03: the move back after the stall started from a count that had lost the travel of the stall, and

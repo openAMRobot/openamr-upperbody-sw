@@ -21,7 +21,9 @@ UNHOMED, HOMING, IDLE, MOVING, FAULT = 1, 2, 3, 4, 6
 R_OK, R_POS_INVALID, R_FAULT, R_BUSY, R_RECOVERY, R_CLEAR_UNMET, R_NO_MOTOR_POWER, R_PERMIT = 0, 2, 3, 5, 6, 7, 11, 0x80
 FAULTS = ("resume", "slip", "f03_invalidates", "drop_after_clear", "wrong_error_after_clear", "rehome_after_clear",
           "stale_status_after_clear", "late_status_restores_position", "hall_input_stuck_high",
-          "extra_command_after_clear", "clock_stops_after_clear", "clear_frame_reports_position")
+          "extra_command_after_clear", "clock_stops_after_clear", "clear_frame_reports_position",
+          "clear_answer_bad_once", "clear_answer_not_ok", "stall_lost", "stall_clear_lost", "stop_dropped_after_clear",
+          "drive_not_from_move", "readings_stop_after_clear")
 
 
 class Model:
@@ -41,6 +43,8 @@ class Model:
         self.last_pulse, self.saved, self.cleared_once = 0.0, None, False
         self.frozen, self.frozen_until = None, 0.0
         self.clock_frozen_polls, self.get_script = 0, []
+        self.readings, self.readings_frozen_until = 0, -1.0   # lift readings published (Gazebo, 100 Hz)
+        self.injections, self.commands, self.halt_at = {}, [], None
 
     # --- the model
     def fresh(self):
@@ -84,6 +88,11 @@ class Model:
             return
         self.t += DT
         self.n += 1
+        if self.t >= self.readings_frozen_until:
+            self.readings += 1
+        if self.halt_at is not None and self.t >= self.halt_at:
+            self.halt_at = None
+            self._halt()
         self.counter = (self.counter + 1) & 0xFF
         if not self.silent and self.n % 5 == 0:
             self.permit_valid = self.permit_on
@@ -126,6 +135,14 @@ class Model:
 
     def command(self, value):
         self.host_seq = (self.host_seq + 1) & 0xFF        # the host sends every command with a new sequence number
+        self.commands.append(value)
+        if value == -1 and self.cleared_once and "stop_dropped_after_clear" in self.u and self.drive_on:
+            self.halt_at = self.t + 0.2                    # never answered; the drive stops by itself a little later
+            return
+        if value in (0, 1, 2) and self.cleared_once and "drive_not_from_move" in self.u and not self.faults:
+            self.u.discard("drive_not_from_move")         # answered R_OK, but the drive that comes on is a rehome
+            self.last_seq, self.cmd_result, self.homing = self.host_seq, R_OK, 0.0
+            return
         if value in (0, 1, 2) and self.cleared_once:
             if "drop_after_clear" in self.u:
                 return                                     # never answered: last_seq stays at the clear's
@@ -181,6 +198,13 @@ class Model:
         self.faults &= (1 << 4) if not self.hall_supply else 0
         if not self.faults:
             self.cleared_once = True
+            if "readings_stop_after_clear" in self.u:
+                self.readings_frozen_until = self.t + 2.0
+            if "clear_answer_bad_once" in self.u:
+                self.last_seq, self.cmd_result = self.host_seq, R_OK
+                self.get_script = [dict(self.status(), flags=1 | 64, position_mm=32.0)]   # the answer frame, once
+            if "clear_answer_not_ok" in self.u:
+                return R_CLEAR_UNMET
             if "rehome_after_clear" in self.u:
                 self.homing = 0.0
             if "late_status_restores_position" in self.u:
@@ -232,11 +256,11 @@ def _stub_ros(sil_share):
         return module
 
     roots = ("rclpy", "action_msgs", "geometry_msgs", "nav_msgs", "sensor_msgs", "std_msgs", "tf2_ros", "builtin_interfaces",
-             "trajectory_msgs", "control_msgs", "moveit_msgs", "shape_msgs", "nav2_msgs", "rosgraph_msgs")
+             "trajectory_msgs", "control_msgs", "moveit_msgs", "shape_msgs", "nav2_msgs", "rosgraph_msgs", "rcl_interfaces")
     for name in ("rclpy", "rclpy.action", "rclpy.executors", "rclpy.node", "rclpy.parameter", "rclpy.qos", "rclpy.time",
                  "action_msgs.msg", "geometry_msgs.msg", "nav_msgs.msg", "sensor_msgs.msg", "std_msgs.msg", "tf2_ros",
                  "builtin_interfaces.msg", "trajectory_msgs.msg", "control_msgs.action", "moveit_msgs.msg", "moveit_msgs.action",
-                 "moveit_msgs.srv", "shape_msgs.msg", "nav2_msgs.action", "rosgraph_msgs.msg") + roots:
+                 "moveit_msgs.srv", "shape_msgs.msg", "nav2_msgs.action", "rosgraph_msgs.msg", "rcl_interfaces.msg") + roots:
         stub(name).__getattr__ = lambda attr: type(attr, (_Any,), {})
     sys.modules["rclpy"].ok = lambda: False
     stub("ament_index_python")
@@ -273,6 +297,15 @@ def run(scenario, faults=()):
 
         def liveness(self):
             return [("lift_host_and_emulator_alive", True, "stand-in")]
+
+        def count(self, topic):
+            return model.readings if topic == "/sil/gz/joint_states" else 0
+
+        def lift_truth_topic(self):
+            return "/sil/gz/joint_states"
+
+        def injection_count(self, name):
+            return model.injections.get(name, 0)
 
         def get(self, topic):
             return {"/sil/lift/emulator_state": model.emulator_state, "/sil/lift/status": model.status,
@@ -325,15 +358,20 @@ def run(scenario, faults=()):
             if key == "permit_silent":
                 model.silent = bool(data)
             elif key == "lift_inject":
+                if (data == "stall" and "stall_lost" in model.u) or (data == "stall-clear" and "stall_clear_lost" in model.u):
+                    return                                 # never reaches the emulator, and the node logs nothing
                 attr, value = {"stall": ("hall_dead", True), "stall-clear": ("hall_dead", False),
                                "motor-power-off": ("motor_power", False), "motor-power-on": ("motor_power", True),
                                "hall-supply-off": ("hall_supply", False), "hall-supply-on": ("hall_supply", True)}[data]
                 setattr(model, attr, value)
+                model.injections[data] = model.injections.get(data, 0) + 1    # the node's "injected <name>" line
 
     R.Rig = FakeRig
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         result, reason, _ = R.run(scenario, S.SCENARIOS[scenario][0], needs_devices=True, arms=False)
+        print(f"STAND-IN END drive_on={model.drive_on or model.homing is not None} permit_on={model.permit_on} "
+              f"last_command={model.commands[-1] if model.commands else None}")
     return result, reason, out.getvalue()
 
 
