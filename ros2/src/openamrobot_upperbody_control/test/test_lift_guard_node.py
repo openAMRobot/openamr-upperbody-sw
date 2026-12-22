@@ -264,6 +264,26 @@ def test_no_activation_is_asked_once_the_exit_begins(guard):
     assert sent[0].strictness == SwitchController.Request.BEST_EFFORT
 
 
+def test_a_rewind_with_an_activation_pending_sends_the_deactivation_at_once(guard):
+    """Review of #189 (21 Dec 2026): `active` asked and its answer still pending, then the clock rewinds to 99.00 s. The rewind makes every
+    input stale and drops the unanswered request, which may still land: the deactivation must go out at once, before the late reply to
+    the activation and before the next list."""
+    answer_list(poll(guard), "inactive")
+    feed_steady(guard, 100.0, 101.0)                # the activation is asked and left unanswered
+    activation = guard.switch_client.calls[-1]
+    assert list(activation[0].activate_controllers) == ["lift_controller"]
+    asked = len(guard.switch_client.calls)
+    lists = len(guard.list_client.calls)
+    feed(guard, 99.0)                               # the clock went back
+    sent = [request for request, _ in guard.switch_client.calls[asked:]]
+    assert sent and list(sent[0].deactivate_controllers) == ["lift_controller"], "no stop on the rewind"
+    assert all(not list(r.activate_controllers) for r in sent)
+    assert not activation[1].done() and len(guard.list_client.calls) == lists, "the stop must not wait for the reply or a list"
+    activation[1].set_result(SwitchController.Response(ok=True, message=""))      # the late reply to the dropped activation
+    assert guard.switch_future is not None and guard.switch_future[1] == "inactive", "the late reply must not replace the stop"
+    assert guard.controller_state != "active" or guard.switch_future[1] == "inactive"
+
+
 def test_an_activation_in_flight_at_exit_cannot_leave_the_controller_active(guard):
     """An activation sent before the signal, answered while the exit waits: the exit still ends with lift_controller confirmed inactive,
     and asks for nothing but deactivation."""
