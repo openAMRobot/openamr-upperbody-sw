@@ -237,3 +237,16 @@ def test_20_the_activation_timeout_counts_from_the_rewound_time():
 ])
 def test_21_an_unanswered_switch_request_is_dropped_after_its_timeout_or_a_rewind(sent, now, overdue):
     assert lg.switch_request_overdue(sent, now, 2.0) is overdue
+
+
+@pytest.mark.parametrize("codes, listed, pending, dropped, expected", [
+    ((lg.ODOM_STALE,), "inactive", None, "active", "inactive"),    # the activation was dropped on a rewind: stop at once
+    ((lg.ODOM_STALE,), "inactive", None, None, None),              # nothing was asked: nothing to stop
+    ((lg.ODOM_STALE,), "active", None, "inactive", "inactive"),    # a dropped stop is asked again
+    ((), "inactive", None, "active", None),                        # nothing blocks: the activation is asked again next time
+    ((lg.ODOM_STALE,), "inactive", "inactive", "active", None),    # a stop is already in flight
+])
+def test_22_a_dropped_activation_still_gets_its_deactivation(codes, listed, pending, dropped, expected):
+    """Review of #189 (21 Dec 2026): an activation pending when the clock rewound was dropped and forgotten, and no stop was sent until a
+    list reported it active."""
+    assert lg.switch_to_request(codes, listed, lg.pending_for_decision(pending, dropped)) == expected

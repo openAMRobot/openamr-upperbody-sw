@@ -227,14 +227,16 @@ class LiftGuard(Node):
         while exiting."""
         if self.exiting:
             return
+        dropped = None
         if self.switch_future is not None and lg.switch_request_overdue(self.switch_future[2], self.now(), self.switch_timeout_s):
             self.get_logger().error(f"switching {self.controller_name} to {self.switch_future[1]} got no answer")
+            dropped = self.switch_future[1]
             self.switch_future = None
             self.logic.switch_failed = True
         if not self.switch_client.service_is_ready():
             return
         pending = self.switch_future[1] if self.switch_future is not None else None
-        target = lg.switch_to_request(codes, self.controller_state, pending)
+        target = lg.switch_to_request(codes, self.controller_state, lg.pending_for_decision(pending, dropped))
         if target is not None:
             self.switch(target)
 

@@ -282,6 +282,16 @@ def switch_to_request(codes, controller_state, pending):
     return None
 
 
+def pending_for_decision(pending, dropped):
+    """The pending target that switch_to_request decides with, after drive() dropped an unanswered request (`dropped`, its target, or
+    None). A dropped activation may still land, so it counts as pending: a blocking code then asks for the deactivation at once, not
+    after the activation's late reply or the next list (review of #189, 21 Dec 2026). A dropped deactivation counts as nothing pending,
+    so it is asked again whenever the controller is listed active."""
+    if pending is None and dropped == "active":
+        return "active"
+    return pending
+
+
 def list_answer_is_current(requested_after_switch, requested_while_switching, switches_sent, switching_now):
     """Whether a list_controllers answer may update lift_controller's known state (issue #44, review of #53).
 
