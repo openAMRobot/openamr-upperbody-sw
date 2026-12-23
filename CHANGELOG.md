@@ -5,6 +5,20 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (23 Dec 2026; PROPOSED, RC2-D03 part 1, review of `0a36fc9`; simulation only)
+
+- `scn19`: the position command after the clear counts as accepted only when a host status frame still carries that MOVE's
+  sequence number (`seq` and `last_seq`) with F_MOVING set and target L1000, while the emulator drive is on. A drive under a
+  later command is not credited to it.
+- A no-motion window fails on any lift reading without a finite `lift_joint` position, counts only finite readings toward
+  freshness, and also needs fresh `/sil/lift/status` and `/sil/lift/emulator_state` messages (no gap over 0.25 s of Gazebo
+  time) for its no-HOMING check.
+- The exit of `scn18`, `scn19` and `scn20` (`_lift_exit`) reads no host status: it always sends STOP, then withdraws the
+  permit whether or not the STOP was confirmed, each step guarded on its own.
+- `test_lift_fault_regressions.py`: six more cases (a later command that drives, NaN positions and stopped state messages in
+  `scn19` and `scn20`, an error with the host status unreadable and a STOP lost); each passes, gives the #177 XFAIL or leaves
+  the permit on with `0a36fc9`.
+
 ### Changed (22 Dec 2026; PROPOSED, RC2-D03 part 1, review of `4075c69`; simulation only)
 
 - `scn20` and `scn19` read the clear through `_clear_frame`: the clear's own answer frame when it is R_OK with F_FAULT off,

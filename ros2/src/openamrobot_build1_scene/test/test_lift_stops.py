@@ -272,13 +272,18 @@ def test_every_no_motion_check_reads_the_watch_and_every_command_answer_is_requi
     assert "after = _clear_frame(" in supply and "after = rig.get(status)" not in supply
     clear = ast.unparse(helpers["_clear_frame"])
     assert "answer['cmd_result'] != LIFT_R_OK" in clear and "log.require(False" in clear, "the clear's own OK, or the run fails"
-    assert "rig.lift_truth_topic()" in window and "rig.count(topic)" in window and "LIFT_READING_GAP_MAX_S" in window, "fresh lift readings"
+    assert "rig.lift_truth_topic()" in window and "rig.lift_reading_counts(topic)" in window and "LIFT_READING_GAP_MAX_S" in window, \
+        "fresh, finite lift readings"
+    assert "LIFT_STATE_TOPICS" in window and "LIFT_STATE_GAP_MAX_S" in window and "bad == 0" in window, "fresh state, no NaN reading"
     stall = ast.unparse(lift_function("lift_stall"))
     assert "rig.injection_count('stall')" in stall and "rig.injection_count('stall-clear')" in stall
     for name in LIFT_SCENARIOS:
         assert any(ast.unparse(d) == "_lift_scenario" for d in lift_function(name).decorator_list), name
-    exit_ = ast.unparse(helpers["_lift_scenario"])
-    assert "finally:" in exit_ and "rig.lift_permit(False)" in exit_ and "LIFT_STOP_COMMAND" in exit_
+    assert "finally:" in ast.unparse(helpers["_lift_scenario"]) and "_lift_exit(" in ast.unparse(helpers["_lift_scenario"])
+    exit_ = ast.unparse(helpers["_lift_exit"])
+    assert "rig.lift_command(LIFT_STOP_COMMAND)" in exit_ and "rig.lift_permit(False)" in exit_
+    assert "/sil/lift/status" not in exit_ and "_lift_answer" not in exit_, "the exit acts without the host status"
+    assert "f['seq'] == move_seq and f['last_seq'] == move_seq" in stall and "LIFT_F_MOVING" in stall, "the drive of that MOVE"
     assert "not rig.get(status)['inputs'] & LIFT_IN_HALL_SUPPLY" in supply
     assert "f['last_seq'] == clear_seq" in ast.unparse(helpers["_clear_frame"])
     assert "stop_from_hall(" in ast.unparse(lift_function("lift_faults"))

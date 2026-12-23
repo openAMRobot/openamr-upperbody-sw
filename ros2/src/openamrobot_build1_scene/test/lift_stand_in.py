@@ -23,7 +23,8 @@ FAULTS = ("resume", "slip", "f03_invalidates", "drop_after_clear", "wrong_error_
           "stale_status_after_clear", "late_status_restores_position", "hall_input_stuck_high",
           "extra_command_after_clear", "clock_stops_after_clear", "clear_frame_reports_position",
           "clear_answer_bad_once", "clear_answer_not_ok", "stall_lost", "stall_clear_lost", "stop_dropped_after_clear",
-          "drive_not_from_move", "readings_stop_after_clear")
+          "drive_not_from_move", "readings_stop_after_clear", "later_move_drives", "nan_readings_after_clear",
+          "state_stops_after_clear", "status_lost_at_stop")
 
 
 class Model:
@@ -45,6 +46,9 @@ class Model:
         self.clock_frozen_polls, self.get_script = 0, []
         self.readings, self.readings_frozen_until = 0, -1.0   # lift readings published (Gazebo, 100 Hz)
         self.injections, self.commands, self.halt_at = {}, [], None
+        self.finite_readings, self.nan_until = 0, -1.0         # lift readings with a finite position; NaN positions until then
+        self.state_msgs, self.state_frozen_until = 0, -1.0     # host status and emulator state messages (Gazebo, 20 Hz)
+        self.status_lost, self.joint_lost, self.later_move_at = False, False, None
 
     # --- the model
     def fresh(self):
@@ -90,6 +94,15 @@ class Model:
         self.n += 1
         if self.t >= self.readings_frozen_until:
             self.readings += 1
+            if self.t >= self.nan_until:
+                self.finite_readings += 1
+        if self.n % 5 == 0 and self.t >= self.state_frozen_until:
+            self.state_msgs += 1
+        if self.later_move_at is not None and self.t >= self.later_move_at:
+            self.later_move_at = None                      # another command, a new sequence number, answered R_OK and driving
+            self.host_seq = (self.host_seq + 1) & 0xFF
+            self.last_seq, self.cmd_result = self.host_seq, R_OK
+            self._start(0)
         if self.halt_at is not None and self.t >= self.halt_at:
             self.halt_at = None
             self._halt()
@@ -138,6 +151,14 @@ class Model:
         self.commands.append(value)
         if value == -1 and self.cleared_once and "stop_dropped_after_clear" in self.u and self.drive_on:
             self.halt_at = self.t + 0.2                    # never answered; the drive stops by itself a little later
+            return
+        if value in (0, 1, 2) and self.cleared_once and "later_move_drives" in self.u and not self.faults:
+            self.u.discard("later_move_drives")           # answered R_OK without driving; a later command drives 0.1 s on
+            self.last_seq, self.cmd_result, self.later_move_at = self.host_seq, R_OK, self.t + 0.1
+            return
+        if value == -1 and self.cleared_once and "status_lost_at_stop" in self.u and self.drive_on:
+            self.u.discard("status_lost_at_stop")         # this STOP is lost, the host status goes unreadable and the lift
+            self.status_lost = self.joint_lost = True     # joint drops out of the joint messages: the scenario raises
             return
         if value in (0, 1, 2) and self.cleared_once and "drive_not_from_move" in self.u and not self.faults:
             self.u.discard("drive_not_from_move")         # answered R_OK, but the drive that comes on is a rehome
@@ -200,6 +221,10 @@ class Model:
             self.cleared_once = True
             if "readings_stop_after_clear" in self.u:
                 self.readings_frozen_until = self.t + 2.0
+            if "nan_readings_after_clear" in self.u:
+                self.nan_until = self.t + 2.0              # messages keep coming, with a NaN lift position
+            if "state_stops_after_clear" in self.u:
+                self.state_frozen_until = self.t + 2.0
             if "clear_answer_bad_once" in self.u:
                 self.last_seq, self.cmd_result = self.host_seq, R_OK
                 self.get_script = [dict(self.status(), flags=1 | 64, position_mm=32.0)]   # the answer frame, once
@@ -229,6 +254,8 @@ class Model:
                 "cmd_result": self.cmd_result, "permit_rx_count": self.n}
 
     def status(self):
+        if self.status_lost:
+            return None
         if self.get_script:
             return dict(self.get_script.pop(0))
         if self.frozen is not None and self.t >= self.frozen_until:
@@ -237,10 +264,11 @@ class Model:
             frozen = dict(self.frozen)
             frozen["seq"] = self.host_seq                 # the host's own counter still moves on
             return frozen
-        flags = (1 if self.pos_valid else 0) | (32 if self.faults else 0) | (64 if self.motor_power else 0) | (0 if self.homed else 128)
+        flags = (1 if self.pos_valid else 0) | (4 if self.drive_on or self.homing is not None else 0) | (32 if self.faults else 0) | \
+            (64 if self.motor_power else 0) | (0 if self.homed else 128)
         inputs = 16 if self.hall_supply or "hall_input_stuck_high" in self.u else 0
         return {"cmd_result": self.cmd_result, "active_stop": self.active_stop(), "state": self.state(), "flags": flags,
-                "inputs": inputs, "seq": self.host_seq, "last_seq": self.last_seq, "counter": self.counter,
+                "inputs": inputs, "target_stop": self.target, "seq": self.host_seq, "last_seq": self.last_seq, "counter": self.counter,
                 "position_mm": round(int(self.position_mm() * 10) / 10.0, 1) if self.pos_valid else None}
 
 
@@ -299,7 +327,11 @@ def run(scenario, faults=()):
             return [("lift_host_and_emulator_alive", True, "stand-in")]
 
         def count(self, topic):
-            return model.readings if topic == "/sil/gz/joint_states" else 0
+            return {"/sil/gz/joint_states": model.readings, "/sil/lift/status": model.state_msgs,
+                    "/sil/lift/emulator_state": model.state_msgs}.get(topic, 0)
+
+        def lift_reading_counts(self, topic):
+            return (model.finite_readings, model.readings - model.finite_readings) if topic == "/sil/gz/joint_states" else (0, 0)
 
         def lift_truth_topic(self):
             return "/sil/gz/joint_states"
@@ -334,7 +366,9 @@ def run(scenario, faults=()):
             self.wait(lambda: False, seconds)
 
         def lift_truth(self):
-            return (model.true_mm - SENSORS_MM[0]) / 1000.0
+            if model.joint_lost:
+                raise ValueError("'lift_joint' is not in list")
+            return float("nan") if model.t < model.nan_until else (model.true_mm - SENSORS_MM[0]) / 1000.0
 
         def lift_permit(self, on):
             model.permit_on = bool(on)

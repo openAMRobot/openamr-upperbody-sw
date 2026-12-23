@@ -53,6 +53,11 @@ def test_the_177_rows_are_the_only_xfail_and_never_a_pass():
     ("stop_dropped_after_clear", "the stop after the accepted position command was answered with cmd_result None"),
     # review of 4075c69, point 4: lift readings that stop in a window leave it unproven, not motion-free
     ("readings_stop_after_clear", "were not fresh through the window"),
+    # review of 0a36fc9, point 3: a move answered R_OK that does not drive is not credited with a later command's drive
+    ("later_move_drives", "not under the position command (sequence"),
+    # review of 0a36fc9, point 4: NaN lift positions, or host status and emulator state that stop, leave the window unproven
+    ("nan_readings_after_clear", "had no finite lift_joint position in the window"),
+    ("state_stops_after_clear", "state messages for the no-HOMING check on /sil/lift/status were not fresh"),
     # the pinned model's own gap, as a control: an F03 that invalidates the position is an unexpected pass
     ("f03_invalidates", "XPASS"),
 ])
@@ -77,6 +82,9 @@ def test_scn19_fails(fault, expected):
     ("clear_answer_bad_once", "hall_supply_position_reported_after_clear = True"),
     ("clear_answer_bad_once", "hall_supply_homed_after_clear = True"),
     ("clear_answer_not_ok", "the clear-fault command was answered with cmd_result 7, not R_OK"),
+    # review of 0a36fc9, point 4: scn20 with NaN lift positions in its windows, or no fresh state for its no-motion check
+    ("nan_readings_after_clear", "had no finite lift_joint position in the window"),
+    ("state_stops_after_clear", "state messages for the no-HOMING check on /sil/lift/status were not fresh"),
 ])
 def test_scn20_fails(fault, expected):
     result, reason, _ = run("scn20_lift_hall_supply", fault)
@@ -96,7 +104,9 @@ def test_scn18_fails(fault, expected):
 
 @pytest.mark.parametrize("scenario, fault", [("scn18_lift_faults", "resume"), ("scn19_lift_stall", "stall_lost"),
                                              ("scn20_lift_hall_supply", "clear_answer_not_ok"),
-                                             ("scn19_lift_stall", None), ("scn20_lift_hall_supply", None)])
+                                             ("scn19_lift_stall", None), ("scn20_lift_hall_supply", None),
+                                             # review of 0a36fc9, point 5: an error with the host status unreadable and a STOP lost
+                                             ("scn19_lift_stall", "status_lost_at_stop")])
 def test_the_lift_is_stopped_and_the_permit_withdrawn_on_exit(scenario, fault):
     # review of 4075c69, point 5: whatever the scenario ends on, the drive is off and the permit withdrawn
     _, _, text = run(scenario, *([fault] if fault else []))
