@@ -171,6 +171,7 @@ class Rig:
             rclpy.init()
         self.node = Node(node_name or f"build1_{scenario}", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.last, self.stamp, self.counts = {}, {}, {}
+        self.lift_readings = {}          # joint topic -> [lift_joint positions that are finite, that are not (NaN or inf)]
         self.lock = threading.Lock()
         sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         for topic in JSON_TOPICS:
@@ -231,10 +232,18 @@ class Rig:
             if self._plant == "gazebo" and feedback != "gazebo":
                 self.plant_switches += 1
             self._plant = feedback
+        lift = None
+        names = getattr(value, "name", None)
+        if names is not None and "lift_joint" in names:
+            positions = list(getattr(value, "position", []) or [])
+            index = list(names).index("lift_joint")
+            lift = index < len(positions) and math.isfinite(positions[index])
         with self.lock:
             self.last[topic] = value
             self.stamp[topic] = time.monotonic()
             self.counts[topic] = self.counts.get(topic, 0) + 1
+            if lift is not None:
+                self.lift_readings.setdefault(topic, [0, 0])[0 if lift else 1] += 1
 
     def get(self, topic):
         with self.lock:
@@ -261,6 +270,11 @@ class Rig:
     def count(self, topic):
         with self.lock:
             return self.counts.get(topic, 0)
+
+    def lift_reading_counts(self, topic):
+        """-> (messages on `topic` whose lift_joint position is finite, messages whose position is NaN, inf or missing)."""
+        with self.lock:
+            return tuple(self.lift_readings.get(topic, (0, 0)))
 
     def sim_time(self):
         return self.node.get_clock().now().nanoseconds * 1e-9

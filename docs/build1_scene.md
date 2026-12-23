@@ -233,13 +233,15 @@ is sent with `_lift_answer`, which waits for the CTL-017's answer to that comman
 `last_seq` are the command's sequence number, within one budget of 3 s of Gazebo time) and reads the result from that frame
 only; no answer fails the run. A window that did not elapse in full in Gazebo time fails the run, and so does a window in
 which the lift readings on the Gazebo joint topic stop or leave a gap of more than 0.1 s of Gazebo time: without readings it
-proves nothing about motion. The checks after a clear read the clear's own answer frame when that frame is R_OK with F_FAULT
+proves nothing about motion. Only readings with a finite `lift_joint` position count, and one without (NaN) fails the run. The
+no-HOMING check also needs the host status and the emulator state fresh through the window (no gap over 0.25 s). The checks after a clear read the clear's own answer frame when that frame is R_OK with F_FAULT
 off, or else the first later frame of that clear that is; a clear answered with anything but R_OK, or no frame that
 qualifies, fails the run and leaves those rows unscored. In `scn19` the fault rows count only once the CTL-017 node logs the
 stall injection applied (`injected stall` on `/rosout`), and the F03 latch row only once it logs `injected stall-clear`; a
-position command after the clear counts as accepted only with R_OK and the drive on toward that move, and the stop that
-follows must be answered R_OK. Whatever ends `scn18`, `scn19` or `scn20` (a failed check or an error), the scenario stops
-the lift when the drive is on or the scenario raised, and withdraws the permit before it returns.
+position command after the clear counts as accepted only with R_OK and then a host status frame that still carries its
+sequence number with F_MOVING set toward that stop while the drive is on, and the stop that follows must be answered R_OK.
+Whatever ends `scn18`, `scn19` or `scn20` (a failed check or an error), the scenario sends STOP and then withdraws the permit
+before it returns, without reading the host status and whether or not the STOP was confirmed.
 
 CTL-017 faults that no lift scenario covers: F01, F02, F04, F06, F07, F08 and F09. F02 appeared only as a side effect, in
 the first CI run of RC2-D03: the move back after the stall started from a count that had lost the travel of the stall, and

@@ -215,12 +215,17 @@ LIFT_HOMING = 2                                 # CTL-017 state HOMING (vendored
 LIFT_F03, LIFT_F05 = 1 << 2, 1 << 4             # fault mask bits of F03 (stall) and F05 (Hall supply), bit n-1 of Fn
 # /sil/lift/status is what the host reads over CAN3: TPDO1 flags and TPDO2 inputs of the vendored ctl017_emulator.py
 # (openamr-platform-sw ddd20ab). F_RECOVERY is set while the lift is not homed.
-LIFT_F_POSITION_VALID, LIFT_F_FAULT, LIFT_F_MOTOR_POWER, LIFT_F_RECOVERY = 1 << 0, 1 << 5, 1 << 6, 1 << 7
+LIFT_F_POSITION_VALID, LIFT_F_MOVING, LIFT_F_FAULT, LIFT_F_MOTOR_POWER, LIFT_F_RECOVERY = 1 << 0, 1 << 2, 1 << 5, 1 << 6, 1 << 7
 LIFT_IN_HALL_SUPPLY = 1 << 4
 LIFT_NO_MOTION_M = 0.003                        # Gazebo travel above this in a no-motion window counts as motion
 # The longest gap in Gazebo time between two lift readings that a no-motion window accepts. Gazebo publishes the joint at 100 Hz
 # (openamrobot_sil sil_robot.urdf.xacro); a move out by 3 mm and back takes at least 0.33 s at 18 mm/s, so 0.1 s cannot hide one.
 LIFT_READING_GAP_MAX_S = 0.1
+# The longest gap in Gazebo time between two messages of the host status and of the emulator state that a window accepts for its
+# no-HOMING check. Both are published every 50 ms of Gazebo time (openamrobot_sil stm32_host_client_node.py, ctl017_node.py);
+# HOMING lasts far longer than 0.25 s, so a gap of 0.25 s cannot hide it.
+LIFT_STATE_GAP_MAX_S = 0.25
+LIFT_STATE_TOPICS = ("/sil/lift/status", "/sil/lift/emulator_state")
 
 
 def _fault_names(rig, emulator="/sil/lift/emulator_state"):
@@ -324,7 +329,9 @@ class _LiftWatch:
 
     def sample(self):
         rig = self.rig
-        self.max_travel_m = max(self.max_travel_m, abs(rig.lift_truth() - self.start_m))
+        position = rig.lift_truth()
+        if math.isfinite(position):      # a NaN reading is not a position; the window counts it and fails the run
+            self.max_travel_m = max(self.max_travel_m, abs(position - self.start_m))
         status, state = rig.get("/sil/lift/status") or {}, rig.get("/sil/lift/emulator_state") or {}
         self.homing_seen = self.homing_seen or LIFT_HOMING in (status.get("state"), state.get("state"))
         self.drive_seen = self.drive_seen or bool(state.get("drive_on"))
@@ -337,24 +344,40 @@ class _LiftWatch:
         last reading to its end). A window with no readings proves nothing about motion. -> True when both hold."""
         rig, topic = self.rig, self.rig.lift_truth_topic()
         start = rig.sim_time()
-        seen = {"count": rig.count(topic), "last": start, "gap": 0.0, "new": 0}
+        finite, bad_at_start = rig.lift_reading_counts(topic)
+        # the lift readings count only when finite; the host status and the emulator state, which the no-HOMING check reads, count
+        # every message
+        seen = {name: {"count": count, "last": start, "gap": 0.0, "new": 0}
+                for name, count in [(topic, finite)] + [(t, rig.count(t)) for t in LIFT_STATE_TOPICS]}
 
         def poll():
             self.sample()
-            count, now = rig.count(topic), rig.sim_time()
-            if count != seen["count"]:
-                seen["gap"] = max(seen["gap"], now - seen["last"])
-                seen["count"], seen["last"], seen["new"] = count, now, seen["new"] + count - seen["count"]
+            now = rig.sim_time()
+            current = {topic: rig.lift_reading_counts(topic)[0], **{t: rig.count(t) for t in LIFT_STATE_TOPICS}}
+            for name, count in current.items():
+                entry = seen[name]
+                if count != entry["count"]:
+                    entry["gap"] = max(entry["gap"], now - entry["last"])
+                    entry["count"], entry["last"], entry["new"] = count, now, entry["new"] + count - entry["count"]
             return False
         rig.wait(poll, sim_s, what, step=0.005)
+        poll()
         end = rig.sim_time()
-        elapsed, gap = end - start, max(seen["gap"], end - seen["last"])
+        elapsed = end - start
         full = log.require(elapsed >= sim_s, f"{what}: only {elapsed:.3f} s of the {sim_s:.3f} s window elapsed in Gazebo time; "
                                              "the window ended on its wall limit, so motion in it is not ruled out")
-        fresh = log.require(seen["new"] > 0 and gap <= LIFT_READING_GAP_MAX_S,
-                            f"{what}: the lift readings on {topic} were not fresh through the window ({seen['new']} new, longest gap "
-                            f"{gap:.3f} s of Gazebo time, allowed {LIFT_READING_GAP_MAX_S} s), so motion in it is not ruled out")
-        return full and fresh
+        bad = rig.lift_reading_counts(topic)[1] - bad_at_start
+        usable = log.require(bad == 0, f"{what}: {bad} lift readings on {topic} had no finite lift_joint position in the window, "
+                                       "so motion in it is not ruled out")
+        fresh = True
+        for name, limit, kind in [(topic, LIFT_READING_GAP_MAX_S, "finite lift readings")] + \
+                [(t, LIFT_STATE_GAP_MAX_S, "state messages for the no-HOMING check") for t in LIFT_STATE_TOPICS]:
+            entry = seen[name]
+            gap = max(entry["gap"], end - entry["last"])
+            fresh = log.require(entry["new"] > 0 and gap <= limit,
+                                f"{what}: the {kind} on {name} were not fresh through the window ({entry['new']} new, longest gap "
+                                f"{gap:.3f} s of Gazebo time, allowed {limit} s), so motion or HOMING in it is not ruled out") and fresh
+        return full and usable and fresh
 
     def moved(self):
         return self.max_travel_m > LIFT_NO_MOTION_M
@@ -418,7 +441,8 @@ def _clear_frame(rig, log, label, answer, clear_seq, watch=None):
 
 def _lift_scenario(function):
     """The lift fault scenarios end with the lift stopped and the permit withdrawn, whatever ends them: a failed check, a
-    ScenarioFailed or any other error (review of 4075c69). The stop is asked only when the drive is on or the scenario raised."""
+    ScenarioFailed or any other error (review of 4075c69). The exit reads no host status before it acts (review of 0a36fc9): it
+    sends STOP whatever the status shows, then withdraws the permit whether or not the STOP was confirmed, each step on its own."""
     @functools.wraps(function)
     def run(rig, log):
         raised = False
@@ -428,17 +452,25 @@ def _lift_scenario(function):
             raised = True
             raise
         finally:
-            try:
-                state = rig.get("/sil/lift/emulator_state") or {}
-                if raised or state.get("drive_on"):
-                    answer, _ = _lift_answer(rig, LIFT_STOP_COMMAND, "exit: stop")
-                    log.event(f"exit: stop sent, cmd_result {_result(answer)}; drive on {bool((rig.get('/sil/lift/emulator_state') or {}).get('drive_on'))}")
-                rig.lift_permit(False)
-                withdrawn = rig.wait_permit_state(False, 3.0, "exit: permit withdrawn")
-                log.event(f"exit: permit withdrawn{'' if withdrawn else ' was asked but not confirmed by the CTL-017'}")
-            except Exception as err:     # noqa: BLE001 - the exit must not hide the scenario's own outcome
-                log.event(f"exit: stopping the lift and withdrawing the permit failed: {err!r}")
+            _lift_exit(rig, log, raised)
     return run
+
+
+def _lift_exit(rig, log, raised):
+    """The exit steps of a lift fault scenario, each guarded on its own (the exit must not hide the scenario's own outcome)."""
+    def step(what, action):
+        try:
+            return action()
+        except Exception as err:         # noqa: BLE001
+            log.event(f"exit: {what} failed: {err!r}")
+            return None
+    step("sending STOP", lambda: rig.lift_command(LIFT_STOP_COMMAND))
+    drive_off = step("confirming the stop", lambda: rig.wait(
+        lambda: not (rig.get("/sil/lift/emulator_state") or {}).get("drive_on", True), 3.0, "exit: drive off", step=0.02))
+    log.event(f"exit: STOP sent{' after an error' if raised else ''}; drive off {'confirmed' if drive_off else 'not confirmed'}")
+    step("withdrawing the permit", lambda: rig.lift_permit(False))
+    withdrawn = step("confirming the permit withdrawal", lambda: rig.wait_permit_state(False, 3.0, "exit: permit withdrawn"))
+    log.event(f"exit: permit withdrawn{'' if withdrawn else ' was asked but not confirmed by the CTL-017'}")
 
 
 @_lift_scenario
@@ -656,15 +688,19 @@ def lift_stall(rig, log):
     t_command, truth_at_command = rig.sim_time(), rig.lift_truth()
     # only two answers are allowed: a refusal for the position (the rule) or an accepted move (the known #177 gap). No answer,
     # or any other cmd_result, fails the run: a dropped command or a wrong error is not the #177 XFAIL
-    answer, _ = _lift_answer(rig, 0, "stall: position command after the clear")
+    answer, move_seq = _lift_answer(rig, 0, "stall: position command after the clear")
     result = _result(answer)    # the cmd_result of the frame that answered this command, never of a later frame
     refused = result in refusals
-    # an accepted move is R_OK for this command and then the drive on toward its stop (target L1000): a drive that is on for
-    # anything else is not this move
-    accepted = result == LIFT_R_OK and rig.wait(lambda: rig.get(emulator)["drive_on"] and rig.get(emulator)["target_stop"] == 0,
-                                                1.0, "accepted move under way", step=0.005)
+    # an accepted move is R_OK for this command and then the drive on toward its stop (target L1000), seen in a host status frame
+    # that still carries this command's sequence number (no command sent and none answered since) with F_MOVING set, while the
+    # emulator drive is on. A drive under a later command, or toward another stop, is not this move (review of 0a36fc9)
+    def drives_this_move(f):
+        return (f["seq"] == move_seq and f["last_seq"] == move_seq and bool(f["flags"] & LIFT_F_MOVING)
+                and f.get("target_stop") == 0 and bool((rig.get(emulator) or {}).get("drive_on")))
+    accepted = result == LIFT_R_OK and _status_frame(rig, drives_this_move, 1.0, "accepted move under way") is not None
     if accepted or rig.get(emulator)["drive_on"]:
-        log.require(accepted, f"stall: the drive is on, but not toward the commanded stop (target {rig.get(emulator)['target_stop']}); "
+        log.require(accepted, f"stall: the drive is on, but not under the position command (sequence {move_seq}) toward its stop "
+                              f"(target {rig.get(emulator)['target_stop']}, host last_seq {rig.get('/sil/lift/status')['last_seq']}); "
                               "it is not the position command's move")
         stop, _ = _lift_answer(rig, LIFT_STOP_COMMAND, "stall: stop after the accepted move")
         log.require(_result(stop) == LIFT_R_OK, f"stall: the stop after the accepted position command was answered with cmd_result "

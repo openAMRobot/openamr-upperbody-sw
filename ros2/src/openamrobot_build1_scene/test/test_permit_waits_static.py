@@ -48,7 +48,7 @@ def test_every_permit_change_in_those_steps_is_followed_by_the_after_call_wait()
 
 
 LIFT_FAULT_FUNCTIONS = ("lift_faults", "lift_stall", "lift_hall_supply", "_lift_under_way", "_lift_back_to_l1000",
-                        "_lift_scenario")
+                        "_lift_scenario", "_lift_exit")
 
 
 def _without_lift_faults(text):
