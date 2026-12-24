@@ -5,6 +5,16 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (24 Dec 2026; PROPOSED, RC2-D03 part 1, review of `4c50d74`; simulation only)
+
+- A no-motion window needs a finite starting position for its travel check: a NaN start fails the run, and `moved()` no
+  longer reports no motion for it.
+- Toward the no-HOMING check's freshness, a `/sil/lift/status` or `/sil/lift/emulator_state` message counts only when it
+  carries a usable state (a JSON object with an integer `state`); an empty `{}` does not (`rig.usable_state_count`).
+- `test_lift_fault_regressions.py`: one NaN reading at the halt in `scn20` followed by a 5.4 mm creep, and both state topics
+  sending `{}` for a second around a rehome in place in `scn19`; both passed or gave the #177 XFAIL on `4c50d74`. A control
+  with a finite start shows the same creep failing on both.
+
 ### Changed (23 Dec 2026; PROPOSED, RC2-D03 part 1, review of `0a36fc9`; simulation only)
 
 - `scn19`: the position command after the clear counts as accepted only when a host status frame still carries that MOVE's

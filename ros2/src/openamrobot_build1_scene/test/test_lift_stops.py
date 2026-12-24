@@ -275,6 +275,8 @@ def test_every_no_motion_check_reads_the_watch_and_every_command_answer_is_requi
     assert "rig.lift_truth_topic()" in window and "rig.lift_reading_counts(topic)" in window and "LIFT_READING_GAP_MAX_S" in window, \
         "fresh, finite lift readings"
     assert "LIFT_STATE_TOPICS" in window and "LIFT_STATE_GAP_MAX_S" in window and "bad == 0" in window, "fresh state, no NaN reading"
+    assert "rig.usable_state_count(t)" in window and "rig.count(t)" not in window, "only messages with a usable state count"
+    assert "math.isfinite(self.start_m)" in window, "a finite start for the travel check"
     stall = ast.unparse(lift_function("lift_stall"))
     assert "rig.injection_count('stall')" in stall and "rig.injection_count('stall-clear')" in stall
     for name in LIFT_SCENARIOS:

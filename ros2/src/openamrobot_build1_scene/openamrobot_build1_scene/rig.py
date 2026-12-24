@@ -172,6 +172,7 @@ class Rig:
         self.node = Node(node_name or f"build1_{scenario}", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.last, self.stamp, self.counts = {}, {}, {}
         self.lift_readings = {}          # joint topic -> [lift_joint positions that are finite, that are not (NaN or inf)]
+        self.usable_states = {}          # JSON topic -> messages that carry a usable state (a dict with an integer "state")
         self.lock = threading.Lock()
         sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         for topic in JSON_TOPICS:
@@ -244,6 +245,8 @@ class Rig:
             self.counts[topic] = self.counts.get(topic, 0) + 1
             if lift is not None:
                 self.lift_readings.setdefault(topic, [0, 0])[0 if lift else 1] += 1
+            if isinstance(value, dict) and isinstance(value.get("state"), int) and not isinstance(value.get("state"), bool):
+                self.usable_states[topic] = self.usable_states.get(topic, 0) + 1
 
     def get(self, topic):
         with self.lock:
@@ -270,6 +273,11 @@ class Rig:
     def count(self, topic):
         with self.lock:
             return self.counts.get(topic, 0)
+
+    def usable_state_count(self, topic):
+        """-> messages on `topic` that carry a usable state: a JSON object with an integer "state" (an empty {} does not)."""
+        with self.lock:
+            return self.usable_states.get(topic, 0)
 
     def lift_reading_counts(self, topic):
         """-> (messages on `topic` whose lift_joint position is finite, messages whose position is NaN, inf or missing)."""

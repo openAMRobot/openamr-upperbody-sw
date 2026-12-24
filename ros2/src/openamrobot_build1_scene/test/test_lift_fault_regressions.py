@@ -58,6 +58,8 @@ def test_the_177_rows_are_the_only_xfail_and_never_a_pass():
     # review of 0a36fc9, point 4: NaN lift positions, or host status and emulator state that stop, leave the window unproven
     ("nan_readings_after_clear", "had no finite lift_joint position in the window"),
     ("state_stops_after_clear", "state messages for the no-HOMING check on /sil/lift/status were not fresh"),
+    # review of 4c50d74, point 4: both state topics send {} for a second, with a rehome in place inside it
+    ("empty_state_after_clear", "state messages for the no-HOMING check on /sil/lift/status were not fresh"),
     # the pinned model's own gap, as a control: an F03 that invalidates the position is an unexpected pass
     ("f03_invalidates", "XPASS"),
 ])
@@ -85,6 +87,11 @@ def test_scn19_fails(fault, expected):
     # review of 0a36fc9, point 4: scn20 with NaN lift positions in its windows, or no fresh state for its no-motion check
     ("nan_readings_after_clear", "had no finite lift_joint position in the window"),
     ("state_stops_after_clear", "state messages for the no-HOMING check on /sil/lift/status were not fresh"),
+    # review of 4c50d74, point 4: one NaN at the halt is the travel check's start; a 5.4 mm creep after the refused move must
+    # still fail, as it does with a finite start (the control)
+    ("nan_at_halt", "the starting position of the travel check is not finite"),
+    ("nan_at_halt", "hall_supply_lift_moved_after_refused_move = True"),
+    ("creep_after_refused", "hall_supply_lift_moved_after_refused_move = True"),
 ])
 def test_scn20_fails(fault, expected):
     result, reason, _ = run("scn20_lift_hall_supply", fault)

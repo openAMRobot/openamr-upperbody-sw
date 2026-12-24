@@ -24,7 +24,8 @@ FAULTS = ("resume", "slip", "f03_invalidates", "drop_after_clear", "wrong_error_
           "extra_command_after_clear", "clock_stops_after_clear", "clear_frame_reports_position",
           "clear_answer_bad_once", "clear_answer_not_ok", "stall_lost", "stall_clear_lost", "stop_dropped_after_clear",
           "drive_not_from_move", "readings_stop_after_clear", "later_move_drives", "nan_readings_after_clear",
-          "state_stops_after_clear", "status_lost_at_stop")
+          "state_stops_after_clear", "status_lost_at_stop",
+          "nan_at_halt", "empty_state_after_clear", "creep_after_refused")
 
 
 class Model:
@@ -49,6 +50,8 @@ class Model:
         self.finite_readings, self.nan_until = 0, -1.0         # lift readings with a finite position; NaN positions until then
         self.state_msgs, self.state_frozen_until = 0, -1.0     # host status and emulator state messages (Gazebo, 20 Hz)
         self.status_lost, self.joint_lost, self.later_move_at = False, False, None
+        self.usable_msgs, self.empty_from, self.empty_until = 0, -1.0, -1.0   # state messages with a state; {} in that span
+        self.homing_in_place, self.nan_countdown, self.creep_left = (-1.0, -1.0), 0, 0.0
 
     # --- the model
     def fresh(self):
@@ -65,7 +68,12 @@ class Model:
                 return k
         return 0xFF
 
+    def empty(self):
+        return self.empty_from <= self.t < self.empty_until
+
     def state(self):
+        if self.homing_in_place[0] <= self.t < self.homing_in_place[1]:
+            return HOMING                                  # a rehome in place: HOMING, no travel
         if self.faults:
             return FAULT
         if self.homing is not None:
@@ -81,6 +89,8 @@ class Model:
         self.target, self.dir, self.drive_on, self.last_pulse = k, (1 if SENSORS_MM[k] > self.true_mm else -1), True, self.t
 
     def _raise(self, f):
+        if f == 5 and "nan_at_halt" in self.u:
+            self.nan_countdown = 2                         # the second lift reading after the halt is NaN: the halt position
         self.faults |= 1 << (f - 1)
         if f in INVALIDATES or ("f03_invalidates" in self.u and f == 3):
             self.pos_valid = self.homed = False
@@ -98,6 +108,11 @@ class Model:
                 self.finite_readings += 1
         if self.n % 5 == 0 and self.t >= self.state_frozen_until:
             self.state_msgs += 1
+            if not self.empty():
+                self.usable_msgs += 1
+        if self.creep_left > 0:                            # the lift creeps with the drive off (a move that was refused)
+            d = min(SPEED * DT, self.creep_left)
+            self.true_mm, self.creep_left = self.true_mm - d, self.creep_left - d
         if self.later_move_at is not None and self.t >= self.later_move_at:
             self.later_move_at = None                      # another command, a new sequence number, answered R_OK and driving
             self.host_seq = (self.host_seq + 1) & 0xFF
@@ -197,6 +212,8 @@ class Model:
         if self.drive_on or self.homing is not None:
             return R_BUSY
         if not self.homed:
+            if "nan_at_halt" in self.u or "creep_after_refused" in self.u:
+                self.creep_left = 5.4                      # refused, and still the lift creeps 5.4 mm
             return R_RECOVERY
         if not self.pos_valid:
             return R_POS_INVALID
@@ -225,6 +242,9 @@ class Model:
                 self.nan_until = self.t + 2.0              # messages keep coming, with a NaN lift position
             if "state_stops_after_clear" in self.u:
                 self.state_frozen_until = self.t + 2.0
+            if "empty_state_after_clear" in self.u:        # both topics send {} for a second, with a rehome in place inside
+                self.empty_from, self.empty_until = self.t + 0.3, self.t + 1.3
+                self.homing_in_place = (self.t + 0.4, self.t + 0.9)
             if "clear_answer_bad_once" in self.u:
                 self.last_seq, self.cmd_result = self.host_seq, R_OK
                 self.get_script = [dict(self.status(), flags=1 | 64, position_mm=32.0)]   # the answer frame, once
@@ -247,6 +267,8 @@ class Model:
 
     # --- what the scenarios read
     def emulator_state(self):
+        if self.empty():
+            return {}
         return {"state": self.state(), "faults": self.faults, "drive_on": self.drive_on or self.homing is not None,
                 "target_stop": self.target, "position_mm": round(self.position_mm(), 2) if self.pos_valid else None,
                 "hall_count": round(self.count_f), "active_stop": self.active_stop(), "permit_gate": True,
@@ -256,6 +278,8 @@ class Model:
     def status(self):
         if self.status_lost:
             return None
+        if self.empty():
+            return {}
         if self.get_script:
             return dict(self.get_script.pop(0))
         if self.frozen is not None and self.t >= self.frozen_until:
@@ -330,6 +354,9 @@ def run(scenario, faults=()):
             return {"/sil/gz/joint_states": model.readings, "/sil/lift/status": model.state_msgs,
                     "/sil/lift/emulator_state": model.state_msgs}.get(topic, 0)
 
+        def usable_state_count(self, topic):
+            return model.usable_msgs if topic in ("/sil/lift/status", "/sil/lift/emulator_state") else 0
+
         def lift_reading_counts(self, topic):
             return (model.finite_readings, model.readings - model.finite_readings) if topic == "/sil/gz/joint_states" else (0, 0)
 
@@ -368,6 +395,10 @@ def run(scenario, faults=()):
         def lift_truth(self):
             if model.joint_lost:
                 raise ValueError("'lift_joint' is not in list")
+            if model.nan_countdown > 0:
+                model.nan_countdown -= 1
+                if model.nan_countdown == 0:
+                    return float("nan")
             return float("nan") if model.t < model.nan_until else (model.true_mm - SENSORS_MM[0]) / 1000.0
 
         def lift_permit(self, on):

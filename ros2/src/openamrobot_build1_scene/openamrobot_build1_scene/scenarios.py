@@ -346,14 +346,14 @@ class _LiftWatch:
         start = rig.sim_time()
         finite, bad_at_start = rig.lift_reading_counts(topic)
         # the lift readings count only when finite; the host status and the emulator state, which the no-HOMING check reads, count
-        # every message
+        # only when they carry a usable state (an empty {} does not; review of 4c50d74)
         seen = {name: {"count": count, "last": start, "gap": 0.0, "new": 0}
-                for name, count in [(topic, finite)] + [(t, rig.count(t)) for t in LIFT_STATE_TOPICS]}
+                for name, count in [(topic, finite)] + [(t, rig.usable_state_count(t)) for t in LIFT_STATE_TOPICS]}
 
         def poll():
             self.sample()
             now = rig.sim_time()
-            current = {topic: rig.lift_reading_counts(topic)[0], **{t: rig.count(t) for t in LIFT_STATE_TOPICS}}
+            current = {topic: rig.lift_reading_counts(topic)[0], **{t: rig.usable_state_count(t) for t in LIFT_STATE_TOPICS}}
             for name, count in current.items():
                 entry = seen[name]
                 if count != entry["count"]:
@@ -366,6 +366,9 @@ class _LiftWatch:
         elapsed = end - start
         full = log.require(elapsed >= sim_s, f"{what}: only {elapsed:.3f} s of the {sim_s:.3f} s window elapsed in Gazebo time; "
                                              "the window ended on its wall limit, so motion in it is not ruled out")
+        start_ok = log.require(math.isfinite(self.start_m),
+                               f"{what}: the starting position of the travel check is not finite ({self.start_m}), so the travel in "
+                               "the window cannot be measured and motion in it is not ruled out")
         bad = rig.lift_reading_counts(topic)[1] - bad_at_start
         usable = log.require(bad == 0, f"{what}: {bad} lift readings on {topic} had no finite lift_joint position in the window, "
                                        "so motion in it is not ruled out")
@@ -377,10 +380,12 @@ class _LiftWatch:
             fresh = log.require(entry["new"] > 0 and gap <= limit,
                                 f"{what}: the {kind} on {name} were not fresh through the window ({entry['new']} new, longest gap "
                                 f"{gap:.3f} s of Gazebo time, allowed {limit} s), so motion or HOMING in it is not ruled out") and fresh
-        return full and usable and fresh
+        return full and start_ok and usable and fresh
 
     def moved(self):
-        return self.max_travel_m > LIFT_NO_MOTION_M
+        """True when the lift travelled more than LIFT_NO_MOTION_M, and also when the start was not finite: no travel was measured,
+        so no motion cannot be claimed (the window fails the run as well)."""
+        return not math.isfinite(self.start_m) or self.max_travel_m > LIFT_NO_MOTION_M
 
 
 def _status_frame(rig, accept, sim_s, what, watch=None):
