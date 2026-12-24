@@ -15,6 +15,7 @@ import re
 
 import numpy as np
 
+from . import usd_scene
 from .mjcf import OVERRIDES, PROFILE, load_yaml, subtree_mass
 from .parity import Report, rotation_angle, tolerances
 from .urdf_model import URDF
@@ -100,6 +101,29 @@ def _find(stage, name, predicate):
     return hits[0] if len(hits) == 1 else (None if not hits else hits)
 
 
+def _joint_body_paths(stage):
+    """Paths of every prim a joint's body0 or body1 targets."""
+    from pxr import UsdPhysics
+    paths = set()
+    for p in stage.Traverse():
+        if p.IsA(UsdPhysics.Joint):
+            jo = UsdPhysics.Joint(p)
+            paths.update(jo.GetBody0Rel().GetTargets())
+            paths.update(jo.GetBody1Rel().GetTargets())
+    return paths
+
+
+def _find_link(stage, name, predicate, targeted):
+    """A link's prim. When several prims carry the link's name (the importer's payload repeats the root link one level
+    down), the link is the one that joints target, and that must be exactly one prim; otherwise all hits are returned
+    and the check fails."""
+    hits = _find(stage, name, predicate)
+    if isinstance(hits, list):
+        chosen = [p for p in hits if p.GetPath() in targeted]
+        return chosen[0] if len(chosen) == 1 else hits
+    return hits
+
+
 def check_usd(usd_path, urdf_text, job):
     """Structural parity of the imported USD with the expansion. Returns a Report."""
     from pxr import Usd, UsdGeom, UsdPhysics
@@ -112,13 +136,16 @@ def check_usd(usd_path, urdf_text, job):
     is_joint = lambda p: p.IsA(UsdPhysics.Joint)
     xcache = UsdGeom.XformCache(Usd.TimeCode.Default())
     poses = u.fk({})
-    root = _find(stage, u.root_link, is_body)
+    targeted = _joint_body_paths(stage)
+    root = _find_link(stage, u.root_link, is_body, targeted)
     root_world = np.array(xcache.GetLocalToWorldTransform(root)).T if root is not None and not isinstance(root, list) else np.eye(4)
+    link_paths = {}
     for name, link in u.links.items():
-        prim = _find(stage, name, is_body)
+        prim = _find_link(stage, name, is_body, targeted)
         r.check("usd.link", name, prim is not None and not isinstance(prim, list), name, None if prim is None else str(prim))
         if prim is None or isinstance(prim, list):
             continue
+        link_paths[name] = prim.GetPath()
         # Gf matrices are row-major with row vectors; the transpose is the usual column-vector form.
         M = np.linalg.inv(root_world) @ np.array(xcache.GetLocalToWorldTransform(prim)).T
         r.near("usd.frame_position", name, poses[name][:3, 3], M[:3, 3], 1e-5)
@@ -154,14 +181,28 @@ def check_usd(usd_path, urdf_text, job):
             continue
         r.check("usd.joint_type", j.name, prim.IsA(kinds[j.type]), j.type, str(prim.GetTypeName()))
         jo = UsdPhysics.Joint(prim)
-        b0 = [t.name for t in jo.GetBody0Rel().GetTargets()]
-        b1 = [t.name for t in jo.GetBody1Rel().GetTargets()]
-        r.check("usd.joint_bodies", j.name, b0 == [j.parent] and b1 == [j.child], [j.parent, j.child], [b0, b1])
+        # The bodies must be the very prims the link checks used, not just prims with the right names.
+        b0 = [str(t) for t in jo.GetBody0Rel().GetTargets()]
+        b1 = [str(t) for t in jo.GetBody1Rel().GetTargets()]
+        want = [str(link_paths.get(j.parent, j.parent)), str(link_paths.get(j.child, j.child))]
+        r.check("usd.joint_bodies", j.name, b0 == want[:1] and b1 == want[1:], want, [b0, b1])
         if j.type in ("revolute", "prismatic"):
             api = UsdPhysics.RevoluteJoint(prim) if j.type == "revolute" else UsdPhysics.PrismaticJoint(prim)
             scale = 180.0 / math.pi if j.type == "revolute" else 1.0
             lo, hi = api.GetLowerLimitAttr().Get(), api.GetUpperLimitAttr().Get()
-            r.near("usd.joint_limit", j.name, [j.lower * scale, j.upper * scale], [lo, hi], 1e-4 * scale)
+            ref = [j.lower * scale, j.upper * scale]
+            if j.name in job["mimic"]:
+                # Declared difference (rc.2, decided on #183): Isaac Sim 5.1's importer widens a mimic follower's limits
+                # (9 degrees at each end on the OpenArm finger_joint2). The leader's limits stay exact and bound the
+                # follower through the mimic, so the follower's range must contain the URDF range; the widening is printed.
+                widening = max(ref[0] - lo, hi - ref[1]) if lo is not None and hi is not None else float("nan")
+                contains = lo is not None and hi is not None and lo <= ref[0] + 1e-4 * scale and hi >= ref[1] - 1e-4 * scale
+                r.declare("usd.joint_limit_mimic_follower", j.name, contains, ref, [lo, hi],
+                          widening if widening > 1e-4 * scale else 0.0,
+                          f"mimic follower of {job['mimic'][j.name]['joint']}: USD range contains the URDF range; "
+                          "declared difference for rc.2 (#183)")
+            else:
+                r.near("usd.joint_limit", j.name, ref, [lo, hi], 1e-4 * scale)
         if j.name in job["drives"]:
             spec = job["drives"][j.name]
             drive = UsdPhysics.DriveAPI(prim, spec["type"])
@@ -187,6 +228,8 @@ def check_usd(usd_path, urdf_text, job):
                             job["mimic"][j.name]["joint"], [t.name for t in ref])
                     gearing = prim.GetAttribute(f"physxMimicJoint:{inst[0]}:gearing").Get()
                     r.near("usd.mimic_gearing", j.name, -job["mimic"][j.name]["multiplier"], gearing if gearing is not None else float("nan"), 1e-6)
+    stamp = dict(stage.GetRootLayer().customLayerData or {}).get(usd_scene.STAMP_KEY)
+    r.check("usd.expansion_stamp", "root layer", stamp == job["expansion_sha256"], job["expansion_sha256"], stamp)
     scenes = [p for p in stage.Traverse() if p.IsA(UsdPhysics.Scene)]
     r.check("usd.physics_scene", "scene", len(scenes) == 1, 1, len(scenes))
     if len(scenes) == 1:

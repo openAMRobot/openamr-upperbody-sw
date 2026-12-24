@@ -24,7 +24,7 @@ jobs:
   scene:
     name: ${{ matrix.name }}
     concurrency:
-      group: build1-scene-${{ matrix.name }}-${{ github.ref }}
+      group: build1-scene-${{ matrix.name }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'pr' }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
