@@ -5,6 +5,81 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Fixed (18 Dec 2026; Isaac Sim USD import, #180 and #181)
+
+- `isaac_generate_usd.py` defines the physics scene from the job (`/physicsScene`, the job's gravity and 1500 steps per
+  second) when the stage has none. Isaac Sim 5.1's URDF importer writes the robot as an asset with no physics scene, so the
+  first GPU run stopped with "expected one physics scene, found 0" (#180). More than one scene is still an error. The scene
+  and the expansion stamp come from the new `openamr_sim/usd_scene.py`, which needs only pxr.
+- `isaac_generate_usd.py` exits 1 for any result other than "written". `SimulationApp.close()` had ended the process with
+  0 on every failure (#181); a failure now leaves before it. Test: an Isaac stand-in whose `close()` exits 0; the script at
+  `a2426e0` exits 0 with it on a failed import, this one exits 1.
+- `isaac_generate_usd.py` also exits 1 when `isaac_import_log.json` cannot be written, and on any other error that escapes
+  `main()`. In the exact-candidate GPU run a read-only job folder made the log write raise before the exit, and Kit's
+  shutdown turned that into exit 0 (#181). The Isaac stand-in in the tests now exits 0 after an uncaught exception, as Kit
+  does (with a control); a blocked log write and a job without its hash each exit 1, and both exit 0 with the previous script.
+- `check_usd` identifies a link prim by the joints that target it when several prims carry the link's name. Isaac Sim
+  5.1's payload repeats the root link one level down (`/openamrobot/base_footprint/base_footprint`), which failed
+  `usd.link` although nothing in the model differs (#180). Exactly one of the same-named prims must be a joint's
+  `body0`/`body1`, or the check still fails, and `usd.joint_bodies` now compares full prim paths against the prims the
+  link checks used. Tests: an untargeted duplicate passes; a joint targeting the empty duplicate fails on its mass;
+  both targeted fails `usd.link`.
+- Declared difference for rc.2: a mimic follower's joint limits in the USD may be wider than the URDF's (Isaac Sim 5.1 widens
+  the OpenArm `finger_joint2` by 9 degrees at each end, #180). `check_usd` checks the followers as
+  `usd.joint_limit_mimic_follower`: the USD range must contain the URDF range, and the widening is listed under `declared` in
+  the report and printed by `check_usd.py` and `parity_report.py`. Leaders and all other joints keep the exact `usd.joint_limit`.
+  Tests: a 9-degree widening passes and is declared; a follower narrower at either end, a widened leader and a widened
+  ordinary joint fail. Writing the limits back is left for after rc.2, with an Isaac run at the limit as its evidence.
+- `check_usd.py` also requires the expansion stamp in the USD's root layer (`usd.expansion_stamp`), so the importer's raw
+  output, or a USD of another expansion, cannot pass.
+- `docs/simulators.md` and the script's usage: the output folder must be writable for the image's user (uid 1234), and
+  the repository is mounted at its own path, because the job's URDF names the meshes by absolute path (both seen in #180).
+- Not run on a GPU here. Tests: 7 new in `test_isaac.py`; `simulation/tests` 182 passed, 2 xfailed.
+
+### Fixed (16 Dec 2026; Baseline 1 retreat, rc.2 R1)
+
+- The forward stage of the retreat is a FollowPath goal to controller_server: a straight 0.30 m path in the odom frame
+  from the odometry pose, a pose every 0.05 m, `StationRetreat` with the station goal checker (`station_departure.py`,
+  `baseline1_mission_options.json`). Before, it was a NavigateToPose goal in map: batch 2 travelled 0.251 to 0.343 m for
+  0.30 m asked and one leg ended ABORTED (runs 49585298668, 49585358326). No guard, limit or platform pin changed.
+- `allowed("forward")` also requires the controller and goal checker of that goal, and refuses a controller that can
+  reverse (D-19).
+- Cancellation: the same check runs once more on a direct FollowPath goal, same limits, checks `cancel_follow_path_*`.
+  The NavigateToPose check is unchanged.
+- Observed only: `retreat_forward_cumulative_rotation`, `retreat_forward_path_poses`.
+- Local simulation, Build 1 scene, profile fast, platform 19c62eb: 7 of 7 retreats SUCCEEDED, forward travel 0.285 to
+  0.286 m, no rotation in the drive; both cancellation checks pass.
+- Acceptance workflow at 2244660 (runs 49762036616, 49762053227, 49762069383): five legs ran, all 8 of 8, distance from
+  the station 0.2755 to 0.2903 m, no rotation in the forward stage. The sixth leg did not start (apt source, 403).
+
+### Changed (14 Dec 2026; the reason the grippers do not move on DART, #101; text only)
+
+- The DART notes now give the measured reason: the fingers rest on their joint limit (closed = 0), and at gz_ros2_control's
+  default position gain (0.1) they do not leave it. With the finger limits moved 0.01 rad past 0, or with the gain at 5.0 (tests,
+  not committed), the grippers move on DART; an arm joint resting on its limit behaves the same (#126). In the `KNOWN LIMIT` note of `build1.launch.py`
+  (`launch_support.engine_notes`), the build1_scene README's Known limits, the `sim.launch.py` docstring, and item 4 of
+  `docs/build1_lift_and_base_diagnosis.md`. No value or behaviour changes; the fix is chosen after rc.2.
+
+### Changed (14 Dec 2026; hardware rev23)
+
+- `combined_robot.xacro` declares `compute_variant` (default `A`) for the platform description's rev23 compute links
+  (openamr-platform-sw #246): `A` the Orin on the J401 carrier, `B` the Jetson AGX Thor Developer Kit with the DDR-240B-24 on the
+  lower panel LWP-01, never both. No launch file passes it. `test_rev23_compute_variant.py` (2 tests).
+- Not changed: the lift stop sensors and the flag rod stay. The rev22 to rev23 change note does not list them as removed, and the
+  three stop sensors are inputs of the lift controller CTL-017 (stop logic, owner decision needed).
+
+### Changed (13 Dec 2026; platform pin 19c62eb, platform-sw main for rc.2, with the lock)
+
+- `upstream_pins.yaml`: openamr-platform-sw `2ac4070` -> `19c62eb` (platform-sw main for rc.2, platform-sw #240). The description gains
+  platform-sw #53 (the Gemini 336L RGB-D Gazebo sensor on `base_camera_link`) and #156 (LiDAR minimum range 0.05 m); no inertial line
+  changes. README, `docs/simulators.md`, `mass_provenance.yaml` and `test_mass_export_source.py` state the new pin.
+- **Lock:** 6 combined-model entries and 1 base-model entry for `19c62eb` in `simulation/digital_twin.lock.yaml`, computed with
+  `reproduce_lock.py`'s functions; the mirror regenerated with `mirror_lock.py`. `reproduce_lock.py`: 35 of 35 entries identical.
+  The generated MuJoCo model is the same as at `2ac4070` except its header (the expansion hash).
+- `test_camera_fov.py`: the base camera pairs with #53's sensor, which is now in the pin; the controls retype, re-angle and remount
+  that sensor instead of adding a copy, and a new control checks that a change of the legacy `camera_sensor` is not seen. The parity
+  table is unchanged (Gazebo 960 checks, 2 failures: base_link friction, platform-sw #218; MuJoCo 2981, 0).
+
 ### Changed (8 Dec 2026; finger collision, option A of #111)
 
 - **Finger collision from openarm_mujoco's convex pieces.** The generator loads the four collision pieces per finger (class
