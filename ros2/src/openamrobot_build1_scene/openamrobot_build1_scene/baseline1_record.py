@@ -195,5 +195,27 @@ class ContactLog:
             return {"sensors_on": False, "sensor_links": [], "messages": {}, "events": [], "windows": windows}
         with self.lock:
             rows, messages = list(self.rows), dict(self.messages)
-        return {"sensors_on": True, "sensor_links": self.links + self.world, "messages": messages,
-                "windows": windows, "events": gates.contact_events(rows, phase_of, gates.window_of(windows))}
+        record = {"sensors_on": True, "sensor_links": self.links + self.world, "messages": messages,
+                  "windows": windows, "events": gates.contact_events(rows, phase_of, gates.window_of(windows))}
+        if not messages:
+            record["endpoints"] = self._endpoints()
+            self.log.event(f"contacts: 0 contact messages received; {gates.endpoint_summary(record['endpoints'])}")
+        return record
+
+    def _endpoints(self):
+        """{sensor: publisher and subscriber counts of its contact topic on the Gazebo and the ROS side of the bridge},
+        taken only when a run received no contact message (#190). None: not read. It records, it decides nothing."""
+        from openamrobot_build1_scene import diagnostics as dx
+        from openamrobot_build1_scene.single_writer_live import gz_endpoint_counts
+        sensors, node, gz = self.links + self.world, self.rig.node, {}
+        try:
+            gz = gz_endpoint_counts([dx.gz_contact_topic(sensor) for sensor in sensors])
+        except (OSError, subprocess.SubprocessError) as error:
+            self.log.event(f"contacts: gz topic -i: {error}")
+        found = {}
+        for sensor in sensors:
+            topic = dx.ros_contact_topic(sensor)
+            gz_publishers, gz_subscribers = gz.get(dx.gz_contact_topic(sensor), (None, None))
+            found[sensor] = {"gz_publishers": gz_publishers, "gz_subscribers": gz_subscribers,
+                             "ros_publishers": node.count_publishers(topic), "ros_subscribers": node.count_subscribers(topic)}
+        return found

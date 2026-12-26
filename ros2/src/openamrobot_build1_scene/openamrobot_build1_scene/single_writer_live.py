@@ -43,17 +43,22 @@ def hardware_interfaces(node, manager, spin_until):
     return {interface.name: bool(interface.is_claimed) for interface in future.result().command_interfaces}
 
 
-def gz_publisher_counts(topics):
-    """{gz topic: number of publishers} from `gz topic -i`, or {} when gz is not there."""
+def gz_endpoint_counts(topics):
+    """{gz topic: (publishers, subscribers)} from `gz topic -i`, or {} when gz is not there. Subscribers is None when
+    the output has no subscriber section."""
     if shutil.which("gz") is None:
         return {}
     counts = {}
     for topic in topics:
         done = subprocess.run(["gz", "topic", "-i", "-t", topic], capture_output=True, text=True, timeout=60)
-        text = done.stdout + done.stderr
-        section = text.split("Subscribers")[0] if "Subscribers" in text else text
-        counts[topic] = sum(1 for line in section.splitlines() if "tcp://" in line)
+        publishers, heading, subscribers = (done.stdout + done.stderr).partition("Subscribers")
+        counts[topic] = (publishers.count("tcp://"), subscribers.count("tcp://") if heading else None)
     return counts
+
+
+def gz_publisher_counts(topics):
+    """{gz topic: number of publishers} from `gz topic -i`, or {} when gz is not there."""
+    return {topic: publishers for topic, (publishers, _subscribers) in gz_endpoint_counts(topics).items()}
 
 
 def release(node, subscriptions, spinning, lock=None, stop=None):
