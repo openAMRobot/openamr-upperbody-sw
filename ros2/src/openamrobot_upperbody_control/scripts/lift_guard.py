@@ -222,18 +222,21 @@ class LiftGuard(Node):
         self.step()
 
     def drive(self, codes):
-        """Ask for the switch the decision wants (lift_guard.switch_to_request). A request with no answer after switch_timeout_s + 1 s is
-        dropped and counts as failed, so it can be asked again. Never while exiting."""
+        """Ask for the switch the decision wants (lift_guard.switch_to_request). A request with no answer after switch_timeout_s + 1 s, or
+        one the clock went back past (lift_guard.switch_request_overdue), is dropped and counts as failed, so it can be asked again. Never
+        while exiting."""
         if self.exiting:
             return
-        if self.switch_future is not None and self.now() - self.switch_future[2] > self.switch_timeout_s + 1.0:
+        dropped = None
+        if self.switch_future is not None and lg.switch_request_overdue(self.switch_future[2], self.now(), self.switch_timeout_s):
             self.get_logger().error(f"switching {self.controller_name} to {self.switch_future[1]} got no answer")
+            dropped = self.switch_future[1]
             self.switch_future = None
             self.logic.switch_failed = True
         if not self.switch_client.service_is_ready():
             return
         pending = self.switch_future[1] if self.switch_future is not None else None
-        target = lg.switch_to_request(codes, self.controller_state, pending)
+        target = lg.switch_to_request(codes, self.controller_state, lg.pending_for_decision(pending, dropped))
         if target is not None:
             self.switch(target)
 

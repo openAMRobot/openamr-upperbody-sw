@@ -121,6 +121,14 @@ def feed(node, t, linear_x=0.0):
     node.on_odometry(odom)
 
 
+def feed_steady(node, start, end, step=0.05):
+    """feed() every `step` s from `start` to `end`: the odometry never goes stale in between, so the base hold can run. Two samples
+    further apart than state_timeout_s restart the hold (review of #189)."""
+    count = max(1, int(round((end - start) / step)))
+    for i in range(count + 1):
+        feed(node, start + (end - start) * i / count)
+
+
 def poll(node):
     """A list_controllers request, left pending (its future is returned)."""
     node.on_timer()
@@ -148,8 +156,7 @@ def last_status(node):
 def make_active(node):
     """From start to lift_controller active: listed inactive, nothing blocking, activation asked and answered ok."""
     answer_list(poll(node), "inactive")
-    feed(node, 100.0)
-    feed(node, 101.0)                               # the base has been stopped for the hold time
+    feed_steady(node, 100.0, 101.0)                 # the base has been stopped for the hold time
     request = answer_switch(node)
     assert list(request.activate_controllers) == ["lift_controller"]
     assert last_status(node) == (DiagnosticStatus.OK, {"lift_controller": "active", "blocking": ""})
@@ -175,9 +182,9 @@ def test_an_old_active_snapshot_after_a_deactivation_never_brings_back_ok(guard)
 def test_an_old_inactive_snapshot_after_an_activation_is_dropped(guard):
     """The inverse order: a list requested before an activation, answered after it, must not undo the newer state."""
     answer_list(poll(guard), "inactive")
-    feed(guard, 100.0)
+    feed_steady(guard, 100.0, 100.45)               # stopped, the hold not reached yet
     stale = poll(guard)                             # requested before the activation is asked
-    feed(guard, 101.0)                              # the activation is asked
+    feed_steady(guard, 100.5, 101.0)                # the hold is reached: the activation is asked
     answer_switch(guard)
     answer_list(stale, "inactive")
     assert guard.controller_state == "active"
@@ -193,8 +200,7 @@ def test_a_current_list_answer_is_still_applied(guard):
 
 def test_switching_on_is_warn_and_turns_into_switch_failed_without_an_answer(guard):
     answer_list(poll(guard), "inactive")
-    feed(guard, 100.0)
-    feed(guard, 101.0)                              # activation asked, never answered
+    feed_steady(guard, 100.0, 101.0)                # activation asked, never answered
     assert last_status(guard) == (DiagnosticStatus.WARN, {"lift_controller": "activating", "blocking": ""})
     timeout = guard.switch_timeout_s
     t = 101.0
@@ -258,12 +264,31 @@ def test_no_activation_is_asked_once_the_exit_begins(guard):
     assert sent[0].strictness == SwitchController.Request.BEST_EFFORT
 
 
+def test_a_rewind_with_an_activation_pending_sends_the_deactivation_at_once(guard):
+    """Review of #189 (21 Dec 2026): `active` asked and its answer still pending, then the clock rewinds to 99.00 s. The rewind makes every
+    input stale and drops the unanswered request, which may still land: the deactivation must go out at once, before the late reply to
+    the activation and before the next list."""
+    answer_list(poll(guard), "inactive")
+    feed_steady(guard, 100.0, 101.0)                # the activation is asked and left unanswered
+    activation = guard.switch_client.calls[-1]
+    assert list(activation[0].activate_controllers) == ["lift_controller"]
+    asked = len(guard.switch_client.calls)
+    lists = len(guard.list_client.calls)
+    feed(guard, 99.0)                               # the clock went back
+    sent = [request for request, _ in guard.switch_client.calls[asked:]]
+    assert sent and list(sent[0].deactivate_controllers) == ["lift_controller"], "no stop on the rewind"
+    assert all(not list(r.activate_controllers) for r in sent)
+    assert not activation[1].done() and len(guard.list_client.calls) == lists, "the stop must not wait for the reply or a list"
+    activation[1].set_result(SwitchController.Response(ok=True, message=""))      # the late reply to the dropped activation
+    assert guard.switch_future is not None and guard.switch_future[1] == "inactive", "the late reply must not replace the stop"
+    assert guard.controller_state != "active" or guard.switch_future[1] == "inactive"
+
+
 def test_an_activation_in_flight_at_exit_cannot_leave_the_controller_active(guard):
     """An activation sent before the signal, answered while the exit waits: the exit still ends with lift_controller confirmed inactive,
     and asks for nothing but deactivation."""
     answer_list(poll(guard), "inactive")
-    feed(guard, 100.0)
-    feed(guard, 101.0)                              # the activation is asked and left unanswered
+    feed_steady(guard, 100.0, 101.0)                # the activation is asked and left unanswered
     in_flight = guard.switch_client.calls[-1]
     assert list(in_flight[0].activate_controllers) == ["lift_controller"]
     start = len(guard.switch_client.calls)

@@ -153,20 +153,40 @@ class LiftGuardLogic:
         self._goal_statuses = {side: frozenset() for side in SIDES}
         self._odom_received = None
         self._stopped_since = None
+        self._clock_high = None        # the latest time seen (inputs and evaluate); a time before it is a rewind
+        self._epoch = 0                # bumped by a rewind: inputs received in an earlier epoch are stale until each is received again
+        self._odom_epoch = None
         self.switch_failed = False
+
+    # --- time -----------------------------------------------------------------------------------------------------------------------------
+    def _see(self, now):
+        """Every input and every evaluate passes its time through here. A time before the latest one seen (the clock went backwards),
+        or a time that is not finite, starts a new epoch: every input received before it is stale until it is received again, and the
+        base hold is dropped. So, after a rewind, old inputs do not count again once the clock catches up (review of #189, 21 Dec 2026),
+        and the hold starts from the first new stopped odometry sample. The latest time restarts from a rewound time."""
+        finite = isinstance(now, (int, float)) and math.isfinite(now)
+        if not finite or (self._clock_high is not None and now < self._clock_high):
+            self._epoch += 1
+            self._stopped_since = None
+            if finite:
+                self._clock_high = now
+            return
+        self._clock_high = now
 
     # --- inputs ---------------------------------------------------------------------------------------------------------------------------
     def on_joint_state(self, names, positions, now):
         """A sensor_msgs/JointState. Only the arm joints are kept; any other joint (wheels, lift, grippers) is ignored. A name without a
         position (a malformed message) is not updated, so it goes stale."""
+        self._see(now)
         for name, position in zip(names, positions):
             if name in self._arm_joint_names:
-                self._joints[name] = (float(position), now)
+                self._joints[name] = (float(position), now, self._epoch)
 
     def on_controller_state(self, side, joint_names, reference_positions, reference_velocities, now):
         """An arm controller's control_msgs/JointTrajectoryControllerState. It must cover the side's joints, with a reference position and
         velocity for each (the arm controllers have a velocity state interface, so JTC sizes reference.velocities): otherwise it is kept as
         malformed, which blocks the lift as ARM_STATE_MISSING."""
+        self._see(now)
         joint_names, positions, velocities = list(joint_names), list(reference_positions), list(reference_velocities)
         if (len(positions) != len(joint_names) or len(velocities) != len(joint_names)
                 or not set(ARM_JOINTS[side]) <= set(joint_names)):
@@ -175,7 +195,7 @@ class LiftGuardLogic:
         index = {name: i for i, name in enumerate(joint_names)}
         reference = {j: float(positions[index[j]]) for j in ARM_JOINTS[side]}
         velocities_ok = all(abs(float(velocities[index[j]])) <= self.config["reference_velocity_max"] for j in ARM_JOINTS[side])
-        self._controller[side] = (reference, velocities_ok, now)
+        self._controller[side] = (reference, velocities_ok, now, self._epoch)
 
     def on_goal_statuses(self, side, statuses):
         """The status codes of every goal in the arm's follow_joint_trajectory/_action/status (action_msgs/GoalStatusArray). This topic only
@@ -185,23 +205,32 @@ class LiftGuardLogic:
 
     def on_odometry(self, linear, angular, now):
         """nav_msgs/Odometry twist: `linear` and `angular` are (x, y, z). The base counts as stopped when the norm of each is strictly below
-        its threshold; it must stay so for base_stopped_hold_s before the lift may move. A NaN is not stopped."""
+        its threshold; it must stay so for base_stopped_hold_s before the lift may move. A NaN is not stopped.
+        Time with no fresh odometry does not count toward the hold: the first sample after the odometry was stale (older than
+        state_timeout_s, received before a rewind, or from a clock that went backwards) restarts it, stopped or not (review of #189).
+        A sample whose time is not finite is kept as stale and starts nothing."""
+        self._see(now)
         linear_speed = math.sqrt(sum(float(v) * float(v) for v in linear))
         angular_speed = math.sqrt(sum(float(v) * float(v) for v in angular))
         stopped = linear_speed < self.config["base_linear_speed_max"] and angular_speed < self.config["base_angular_speed_max"]
-        if not stopped:
+        gap = self._odom_received is None or self._odom_epoch != self._epoch or self._stale(self._odom_received, now)
+        if not stopped or not math.isfinite(now):
             self._stopped_since = None
-        elif self._stopped_since is None:
+        elif self._stopped_since is None or gap:
             self._stopped_since = now
-        self._odom_received = now
+        self._odom_received, self._odom_epoch = now, self._epoch
 
     # --- the decision ---------------------------------------------------------------------------------------------------------------------
-    def _stale(self, received, now):
+    def _stale(self, received, now, epoch=None):
+        """Older than state_timeout_s, from a clock that went backwards, not a number, or received before the last rewind."""
+        if epoch is not None and epoch != self._epoch:
+            return True
         age = now - received
-        return not (0.0 <= age <= self.config["state_timeout_s"])       # a clock that went backwards counts as stale, as does a NaN
+        return not (0.0 <= age <= self.config["state_timeout_s"])
 
     def evaluate(self, now):
         """The blocking codes at `now`, in CODE_ORDER. Empty: the lift may move."""
+        self._see(now)
         codes = set()
         tolerance = self.config["stowed_tolerance"]
         for side in SIDES:
@@ -209,20 +238,21 @@ class LiftGuardLogic:
             controller = self._controller[side]
             if any(j not in self._joints for j in joints) or controller is None or controller[0] == "malformed":
                 codes.add(ARM_STATE_MISSING)
-            elif any(self._stale(self._joints[j][1], now) for j in joints) or self._stale(controller[-1], now):
+            elif (any(self._stale(self._joints[j][1], now, self._joints[j][2]) for j in joints)
+                  or self._stale(controller[2], now, controller[3])):
                 codes.add(ARM_STATE_STALE)
             else:
                 positions = {j: self._joints[j][0] for j in joints}
                 if not any(_within(positions, pose, joints, tolerance) for pose in self.stowed_poses[side]):
                     codes.add(ARM_NOT_STOWED[side])
-                reference, velocities_ok, _ = controller
+                reference, velocities_ok, _, _ = controller
                 if not velocities_ok or not any(_within(reference, pose, joints, tolerance) for pose in self.stowed_poses[side]):
                     codes.add(ARM_TRAJECTORY_ACTIVE[side])
             if self._goal_statuses[side] - TERMINAL_GOAL_STATUSES:
                 codes.add(ARM_TRAJECTORY_ACTIVE[side])
         if self._odom_received is None:
             codes.add(ODOM_MISSING)
-        elif self._stale(self._odom_received, now):
+        elif self._stale(self._odom_received, now, self._odom_epoch):
             codes.add(ODOM_STALE)
         elif self._stopped_since is None or not (now - self._stopped_since >= self.config["base_stopped_hold_s"]):
             codes.add(BASE_MOVING)
@@ -252,6 +282,16 @@ def switch_to_request(codes, controller_state, pending):
     return None
 
 
+def pending_for_decision(pending, dropped):
+    """The pending target that switch_to_request decides with, after drive() dropped an unanswered request (`dropped`, its target, or
+    None). A dropped activation may still land, so it counts as pending: a blocking code then asks for the deactivation at once, not
+    after the activation's late reply or the next list (review of #189, 21 Dec 2026). A dropped deactivation counts as nothing pending,
+    so it is asked again whenever the controller is listed active."""
+    if pending is None and dropped == "active":
+        return "active"
+    return pending
+
+
 def list_answer_is_current(requested_after_switch, requested_while_switching, switches_sent, switching_now):
     """Whether a list_controllers answer may update lift_controller's known state (issue #44, review of #53).
 
@@ -273,8 +313,16 @@ def activation_overdue(codes, controller_state, activating_since, now, timeout_s
     so nothing has failed: it stays WARN, as #60's P7 also counts WARN only once the controller has been seen."""
     if codes or controller_state != "inactive":
         return None, False
-    since = now if activating_since is None else activating_since
+    since = now if activating_since is None or not now >= activating_since else activating_since   # a rewind restarts it
     return since, now - since > timeout_s
+
+
+def switch_request_overdue(sent_at, now, timeout_s):
+    """Whether a switch request sent at `sent_at` and not answered is to be dropped and counted as failed: after timeout_s + 1 s, or at
+    once when the clock went back past it or is not a number, since it can no longer be timed (review of #189). Dropping it lets the
+    decision ask again; a deactivation is always asked again while the lift may be active."""
+    elapsed = now - sent_at
+    return not (0.0 <= elapsed <= timeout_s + 1.0)
 
 
 def stop_in_progress(codes, controller_state, pending_target):
