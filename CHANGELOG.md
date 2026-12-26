@@ -5,6 +5,124 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Changed (24 Dec 2026; PROPOSED, RC2-D03 part 1, review of `4c50d74`; simulation only)
+
+- A no-motion window needs a finite starting position for its travel check: a NaN start fails the run, and `moved()` no
+  longer reports no motion for it.
+- Toward the no-HOMING check's freshness, a `/sil/lift/status` or `/sil/lift/emulator_state` message counts only when it
+  carries a usable state (a JSON object with an integer `state`); an empty `{}` does not (`rig.usable_state_count`).
+- `test_lift_fault_regressions.py`: one NaN reading at the halt in `scn20` followed by a 5.4 mm creep, and both state topics
+  sending `{}` for a second around a rehome in place in `scn19`; both passed or gave the #177 XFAIL on `4c50d74`. A control
+  with a finite start shows the same creep failing on both.
+
+### Changed (23 Dec 2026; PROPOSED, RC2-D03 part 1, review of `0a36fc9`; simulation only)
+
+- `scn19`: the position command after the clear counts as accepted only when a host status frame still carries that MOVE's
+  sequence number (`seq` and `last_seq`) with F_MOVING set and target L1000, while the emulator drive is on. A drive under a
+  later command is not credited to it.
+- A no-motion window fails on any lift reading without a finite `lift_joint` position, counts only finite readings toward
+  freshness, and also needs fresh `/sil/lift/status` and `/sil/lift/emulator_state` messages (no gap over 0.25 s of Gazebo
+  time) for its no-HOMING check.
+- The exit of `scn18`, `scn19` and `scn20` (`_lift_exit`) reads no host status: it always sends STOP, then withdraws the
+  permit whether or not the STOP was confirmed, each step guarded on its own.
+- `test_lift_fault_regressions.py`: six more cases (a later command that drives, NaN positions and stopped state messages in
+  `scn19` and `scn20`, an error with the host status unreadable and a STOP lost); each passes, gives the #177 XFAIL or leaves
+  the permit on with `0a36fc9`.
+
+### Changed (22 Dec 2026; PROPOSED, RC2-D03 part 1, review of `4075c69`; simulation only)
+
+- `scn20` and `scn19` read the clear through `_clear_frame`: the clear's own answer frame when it is R_OK with F_FAULT off,
+  otherwise the first later frame of that clear that is. A clear answered with another result, or no frame that qualifies,
+  fails the run, and the position and homed rows are left unscored.
+- `scn19` scores the fault rows only once the CTL-017 node logs the stall injection applied, and the F03 latch row only once
+  it logs `stall-clear` applied (`rig.injection_count`, from `/rosout`).
+- `scn19`: the position command after the clear counts as accepted only with R_OK and the drive on toward that move; the
+  stop after it must be answered R_OK.
+- A no-motion window also needs fresh lift readings all through it (no gap over 0.1 s of Gazebo time).
+- `scn18`, `scn19` and `scn20` stop the lift (when the drive is on or the scenario raised) and withdraw the permit on every
+  exit, a failed check or an error included.
+- `test_lift_fault_regressions.py`: eleven more cases, among them a clear answer frame that is bad only once. Ten of them
+  fail on `4075c69` (it passed, gave the #177 XFAIL, failed for another reason or left the permit on); the eleventh checks
+  that a clean `scn19` and `scn20` still end with the permit off.
+
+### Changed (20 Dec 2026; PROPOSED, RC2-D03 part 1, review of `aee4de4`; simulation only)
+
+- `_lift_answer` matches the answer frame exactly: the host sends the command with the next sequence number, and the
+  result is the `cmd_result` of the TPDO1 frame whose `seq` and `last_seq` are that number, copied when it is read, never a
+  later frame's. One 3 s budget of Gazebo time covers the whole wait.
+- A no-motion window that did not elapse in full in Gazebo time (a stopped clock ends the wait on its wall limit) fails the
+  run.
+- `scn19` and `scn20` read the position and the homed flag from the very frame they matched after the clear, not from a
+  later read.
+- `test_lift_fault_regressions.py`: three more cases end FAIL (a later command's R_OK frame after the move's R_FAULT, a
+  stopped clock in the window, a clear frame that reports 32 mm and homed followed by a faulted one); each passed or gave
+  the #177 XFAIL on `aee4de4`.
+
+### Changed (20 Dec 2026; PROPOSED, RC2-D03 part 1, review of `95e0f0f`; simulation only)
+
+- `scn19`: the position command after the clear has to be answered. The scenario waits for the CTL-017's answer to that
+  very command (the host's sequence number back in TPDO1 `last_seq`); no answer, or a result that is neither a refusal for
+  the position (R_POS_INVALID, R_RECOVERY) nor an accepted move, fails the run. Before, a dropped command gave the same
+  #177 XFAIL as an accepted one.
+- `scn19`: the lift is watched from the CLEAR to the end of the no-resume window, every 5 ms: HOMING seen at any time, and
+  the furthest Gazebo travel, are checked. Before, only the two ends of the window were read, so a rehome that moved and
+  came back passed. `scn18` and `scn20` watch their no-motion windows the same way.
+- `scn20`: the Hall supply has to be seen low on the host (TPDO2 inputs) after `hall-supply-off`, then high again. After
+  the clear, the position and homing checks read a host status newer than the clear (its `last_seq` is the clear's) with
+  `F_FAULT` off; before, they could read the old fault frame, which also shows no position and not homed.
+- Every command whose result a lift fault check reads is sent with `_lift_answer`, and a missing answer fails the run.
+- `test_lift_fault_regressions.py`: runs `scn18` to `scn20` against a stand-in of the pinned lift with ROS stubbed
+  (`test/lift_stand_in.py`, not the emulator): as pinned they end PASS, XFAIL (#177, two rows), PASS, and each case the
+  review names (a dropped or wrongly answered command after the clear, a brief rehome, the Hall supply never seen low, an
+  old or late status after the clear) ends FAIL.
+
+### Changed (15 Dec 2026; PROPOSED, RC2-D03 part 1, review of `cfa353b`, points 6 to 10; simulation only)
+
+- `scn18`: the Hall count difference between visits is checked against the Gazebo travel (within 2 counts), and the stop
+  the count says (`lift_stops.stop_from_hall`) against the stop. The lift fault scenarios check the pitch, sensor positions,
+  speed and stall time of `lift_stops.py` against the installed CTL-017 model before they start.
+- `scn19`: a position command after the clear is now recorded against the firmware owner's rule (refused until a
+  controlled re-reference) as a second expected failure (#177); the model accepts it today, so the scenario stops the lift
+  at once. `test_lift_stops.py` pins the #177 expected failure to these two `scn19` rows.
+- `scn19` and `scn20` read the reported position on the host side (`/sil/lift/status`, TPDO1 `F_POSITION_VALID` and
+  position), not from the emulator state.
+- The no-resume windows follow the permit timing of `openamrobot_sil` `config/sil.yaml` (1.67 s of Gazebo time at the SIL
+  values) instead of fixed 1.0 to 2.0 s. Halt latency and Gazebo travel after each event are recorded.
+- `faults.py`: the F02 label names the model's plausibility checks, and F05 has a label. The stall travel note says where
+  5.4 mm comes from (18 mm/s x 300 ms, both TODO(Evans)).
+
+### Changed (15 Dec 2026; PROPOSED, RC2-D03 part 1, review of `cfa353b`; simulation only)
+
+- `scn18` to `scn20` check each lift fault reaction against `config/expected_reactions.yaml` with the new `Log.checked`: a
+  mismatch fails the run. Only the position-validity row of `scn19` stays recorded, as an expected failure (#177).
+- Every permit and precondition wait of the three scenarios is checked; `scn18` waits for motor power back before its
+  no-resume window, and `scn20` waits for the Hall supply good before the clear. `test_permit_waits_static.py` fails on a
+  wait whose result is thrown away.
+- New checked rows: `scn19` F03 stays latched after the cause is gone, and no motion or homing after the clear; `scn20` the
+  fault is F05, F05 stays latched when the supply is good again, and after the clear `/sil/lift/status` reports no position
+  and not homed.
+- A lift that does not start, or faults on the way, at a low real-time factor ends FAIL with its fault codes, no longer
+  BLOCKED: every CTL-017 timer runs on the Gazebo clock at the platform pin (scn18 passed at about 0.47).
+- `docs/build1_scene.md`: the lift coverage table says which rows fail the run and lists the CTL-017 faults no scenario
+  covers.
+
+### Changed (14 Dec 2026; PROPOSED, RC2-D03 part 1; simulation only)
+
+- `scn19`: the reference is `position_valid_after_stall: false`, after the firmware owner's direction of 13 Dec. The
+  emulator still reports a position after the clear, so the scenario ends XFAIL (#177); an unexpected pass fails it.
+
+### Added (10 Dec 2026; PROPOSED, RC2-D03 part 1: lift stops by Hall count and lift fault cases; simulation only)
+
+- `scn18_lift_faults` (`scenarios.lift_faults`): the Hall count at L1000, L1175 and L1350 against the model pitch, and three
+  lift fault cases (permit withdrawn while moving, stale permit, motor power removed) recorded next to the new references of
+  `config/expected_reactions.yaml`. `scn19_lift_stall` and `scn20_lift_hall_supply` run the stall and the Hall supply cases in
+  a launch each, because both leave the lift without a trustworthy position (first CI run: the move back after the stall
+  faulted F02). `scn19` also records the reported position against Gazebo after the stall. Runs on `firmware_sil`; a run
+  that recorded a failed check before a block now ends FAIL (`outcome.py`). `lift_stops.py` holds the stop table and the Hall count arithmetic; `test_lift_stops.py` pins it to the SRDF,
+  to `rig.LIFT_STOP_M` and to the reference keys the scenario reads. `test_permit_waits_static.py` also checks every permit
+  change of the new scenario. The pitch, sensor positions and timing are emulator values (TODO(Evans), open item #10).
+  `docs/build1_scene.md` has the coverage table of the lift cases.
+
 ### Fixed (18 Dec 2026; Isaac Sim USD import, #180 and #181)
 
 - `isaac_generate_usd.py` defines the physics scene from the job (`/physicsScene`, the job's gravity and 1500 steps per
