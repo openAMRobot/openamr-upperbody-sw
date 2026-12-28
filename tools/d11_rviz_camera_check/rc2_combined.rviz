@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: MIT
+# RC2-D11: one RViz configuration for the robot model, TF, the four camera images, the planning scene and the lift, in
+# simulation. Owner: Tushar (RC2 engineering plan, simulation and digital twin, RViz row; issue #143).
+# Differences from build1.rviz (#143):
+# - Fixed frame odom, not map: odom is in TF with Nav2 on and off, so the model and TF are placed in every profile
+#   (#143 defect 3). Navigation displays (map, costmaps, scan, footprint, plan) are left to build1.rviz.
+# - No ground truth display: its frame `world` is not in TF (#143 defect 1). Nothing is added to TF for it.
+# - The planning scene needs moveit:=true; with MoveIt off it is the only display without a publisher.
+# No goal or velocity tool is in the toolbar: RViz writes no command topic. Simulation only.
+Panels:
+- Class: rviz_common/Displays
+  Name: Displays
+  Property Tree Widget:
+    Expanded: []
+    Splitter Ratio: 0.5
+  Tree Height: 400
+- Class: rviz_common/Views
+  Name: Views
+- Class: rviz_common/Time
+  Name: Time
+  SyncMode: 0
+  SyncSource: ''
+Visualization Manager:
+  Class: ''
+  Displays:
+  - Class: rviz_default_plugins/Grid
+    Name: Grid
+    Enabled: true
+    Value: true
+    Cell Size: 0.5
+    Plane Cell Count: 20
+    Reference Frame: odom
+  - Class: rviz_default_plugins/RobotModel
+    Name: RobotModel
+    Enabled: true
+    Value: true
+    Description Topic:
+      Value: /robot_description
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Durability Policy: Transient Local
+    Description Source: Topic
+    Visual Enabled: true
+    Collision Enabled: false
+  - Class: rviz_default_plugins/TF
+    Name: TF
+    Enabled: true
+    Value: true
+    Show Names: false
+    Show Axes: true
+    Show Arrows: false
+    Marker Scale: 0.3
+    Frame Timeout: 15
+  - Class: rviz_default_plugins/Axes
+    Name: Lift carriage
+    Enabled: true
+    Value: true
+    Reference Frame: lift_carriage_link
+    Length: 0.25
+    Radius: 0.02
+  - Class: rviz_default_plugins/Image
+    Name: Base camera
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /base_camera/rgbd/image
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Normalize Range: true
+  - Class: rviz_default_plugins/Image
+    Name: Head camera
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /head_camera/rgbd/image
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Normalize Range: true
+  - Class: rviz_default_plugins/Image
+    Name: Left wrist camera
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /left_wrist_camera/image
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Normalize Range: true
+  - Class: rviz_default_plugins/Image
+    Name: Right wrist camera
+    Enabled: true
+    Value: true
+    Topic:
+      Value: /right_wrist_camera/image
+      Depth: 5
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Durability Policy: Volatile
+    Normalize Range: true
+  - Class: moveit_rviz_plugin/PlanningScene
+    Name: PlanningScene
+    Enabled: true
+    Value: true
+    Planning Scene Topic: /monitored_planning_scene
+    Robot Description: robot_description
+    Scene Geometry:
+      Scene Alpha: 0.8
+      Scene Name: true
+      Show Scene Geometry: true
+    Scene Robot:
+      Show Robot Visual: false
+      Show Robot Collision: false
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: odom
+    Frame Rate: 15
+  Name: root
+  Tools:
+  - Class: rviz_default_plugins/Interact
+  - Class: rviz_default_plugins/MoveCamera
+  - Class: rviz_default_plugins/Select
+  - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 3.5
+      Focal Point:
+        X: 0.3
+        Y: 0
+        Z: 0.8
+      Pitch: 0.35
+      Yaw: 3.6
+      Target Frame: base_footprint
+    Saved: ~
+Window Geometry:
+  Width: 1600
+  Height: 1000
