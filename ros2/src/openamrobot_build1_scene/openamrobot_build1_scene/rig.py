@@ -23,6 +23,7 @@ import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
+from rcl_interfaces.msg import Log as RosLog
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -46,6 +47,7 @@ LIFT_MIN_RTF = 0.55
 # The baseline lock the results name (rule 1 of run_profiles.md). A proposal held in audits, not a release pin.
 BASELINE_LOCK = "audits audit/2026-09-28 at be17653, digital-twin/phase1/digital_twin.lock.yaml of 2026-11-15 (Proposed)"
 FINGERS = "/build1/ground_truth/finger_joint_states"
+CTL017_NODE = "sil_ctl017"       # the openamrobot_sil CTL-017 node: it logs "injected <name>" once it has applied a /sil/lift/inject
 
 JSON_TOPICS = ("/sil/drive/status", "/sil/drive/emulator_state", "/sil/lift/status", "/sil/lift/emulator_state",
                "/sil/bms/status", "/sil/bms/emulator_state", "/build1/rtf_stats", "/sil/fw/status")
@@ -104,14 +106,27 @@ class Log:
 
     def observed(self, name, value, unit="", expected=None, reference="", note=""):
         """Record what the stack does today in a fault case. `expected` is the simulation-only reference. It never
-        fails the scenario: the log says whether today's behaviour matches the reference."""
+        fails the scenario: the log says whether today's behaviour matches the reference. Use it for a value with no
+        reference, or for a row the model does not meet yet, together with `expected_failure` and its issue."""
+        return self._reaction("observed_today", "OBSERVED", name, value, unit, expected, reference, note)
+
+    def checked(self, name, value, unit="", expected=None, reference="", note=""):
+        """A fault reaction the pinned model meets today: recorded like `observed`, and a value other than the reference
+        fails the scenario. Simulation only: the reference is an emulator reference, not certified safety behaviour."""
+        if expected is None:
+            raise ValueError(f"{name}: a checked reaction needs its reference value")
+        self._reaction("checked", "CHECKED", name, value, unit, expected, reference, note)
+        self.require(value == expected, f"{name} = {value}, the reference expects {expected}")
+        return value
+
+    def _reaction(self, kind, label, name, value, unit, expected, reference, note):
         matches = None if expected is None else (value == expected)
         shown = round(value, 5) if isinstance(value, float) else value
-        self.data["quantities"].append({"name": name, "value": shown, "unit": unit, "kind": "observed_today",
+        self.data["quantities"].append({"name": name, "value": shown, "unit": unit, "kind": kind,
                                         "expected_reference": expected, "matches_reference": matches, "reference": reference,
                                         "note": note or "expected behaviour from a simulation-only reference, "
                                                         "not certified safety behaviour"})
-        print(f"BUILD1 {self.data['scenario']} OBSERVED {name} = {shown} {unit}"
+        print(f"BUILD1 {self.data['scenario']} {label} {name} = {shown} {unit}"
               + (f" (reference expects {expected}: {'matches' if matches else 'DIFFERS'})" if expected is not None else ""), flush=True)
         return value
 
@@ -156,6 +171,8 @@ class Rig:
             rclpy.init()
         self.node = Node(node_name or f"build1_{scenario}", parameter_overrides=[Parameter("use_sim_time", value=True)])
         self.last, self.stamp, self.counts = {}, {}, {}
+        self.lift_readings = {}          # joint topic -> [lift_joint positions that are finite, that are not (NaN or inf)]
+        self.usable_states = {}          # JSON topic -> messages that carry a usable state (a dict with an integer "state")
         self.lock = threading.Lock()
         sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
         for topic in JSON_TOPICS:
@@ -177,6 +194,9 @@ class Rig:
         self.node.create_subscription(String, "/build1/planning_scene/objects",
                                       lambda m: self._store("/build1/planning_scene/objects", m.data), latched)
         self.node.create_subscription(String, "/build1/run_info", lambda m: self._store("/build1/run_info", self._json(m)), latched)
+        self.injections = {}             # CTL-017 injection name -> how many times the node logged "injected <name>" on /rosout
+        self.node.create_subscription(RosLog, "/rosout", self._on_rosout,
+                                      QoSProfile(depth=1000, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.devices = True              # set from /build1/run_info in wait_ready
         self.physics = "/sim/joint_states"
         self.plant_switches = 0
@@ -213,14 +233,36 @@ class Rig:
             if self._plant == "gazebo" and feedback != "gazebo":
                 self.plant_switches += 1
             self._plant = feedback
+        lift = None
+        names = getattr(value, "name", None)
+        if names is not None and "lift_joint" in names:
+            positions = list(getattr(value, "position", []) or [])
+            index = list(names).index("lift_joint")
+            lift = index < len(positions) and math.isfinite(positions[index])
         with self.lock:
             self.last[topic] = value
             self.stamp[topic] = time.monotonic()
             self.counts[topic] = self.counts.get(topic, 0) + 1
+            if lift is not None:
+                self.lift_readings.setdefault(topic, [0, 0])[0 if lift else 1] += 1
+            if isinstance(value, dict) and isinstance(value.get("state"), int) and not isinstance(value.get("state"), bool):
+                self.usable_states[topic] = self.usable_states.get(topic, 0) + 1
 
     def get(self, topic):
         with self.lock:
             return self.last.get(topic)
+
+    def _on_rosout(self, msg):
+        if msg.name.split(".")[-1] == CTL017_NODE and msg.msg.startswith("injected "):
+            name = msg.msg[len("injected "):].strip()
+            with self.lock:
+                self.injections[name] = self.injections.get(name, 0) + 1
+
+    def injection_count(self, name):
+        """How many times the CTL-017 node has logged that it applied the injection `name` (its own "injected <name>" line on /rosout):
+        the evidence that an injection reached the emulator, not only that it was published."""
+        with self.lock:
+            return self.injections.get(name, 0)
 
     def age(self, topic):
         """Wall seconds since the last message on `topic`, or None."""
@@ -231,6 +273,16 @@ class Rig:
     def count(self, topic):
         with self.lock:
             return self.counts.get(topic, 0)
+
+    def usable_state_count(self, topic):
+        """-> messages on `topic` that carry a usable state: a JSON object with an integer "state" (an empty {} does not)."""
+        with self.lock:
+            return self.usable_states.get(topic, 0)
+
+    def lift_reading_counts(self, topic):
+        """-> (messages on `topic` whose lift_joint position is finite, messages whose position is NaN, inf or missing)."""
+        with self.lock:
+            return tuple(self.lift_readings.get(topic, (0, 0)))
 
     def sim_time(self):
         return self.node.get_clock().now().nanoseconds * 1e-9
@@ -291,9 +343,13 @@ class Rig:
         message = self.get(topic)
         return getattr(message, field)[list(message.name).index(name)]
 
+    def lift_truth_topic(self):
+        """The topic the lift position in the physics is read from."""
+        return "/sil/gz/joint_states" if self.devices else "/arm/joint_states"
+
     def lift_truth(self):
         """The lift position in the physics."""
-        return self.joint("lift_joint", "/sil/gz/joint_states" if self.devices else "/arm/joint_states")
+        return self.joint("lift_joint", self.lift_truth_topic())
 
     def physics_joint(self, name, field="position"):
         """A joint of the plant: /sim/joint_states with devices, the simulator's own broadcaster without."""
@@ -525,7 +581,7 @@ class Rig:
 
     def lift_go(self, stop, sim_s=40.0):
         """Command the lift to a stop with the permit already granted. -> True when it arrived.
-        Raises Blocked when the CTL-017 model faulted and the real-time factor was below its Hall rate rule."""
+        A CTL-017 fault on the way is a result of the run, logged with its codes and the real-time factor, never BLOCKED."""
         sim0, wall0 = self.sim_time(), time.monotonic()
         self.lift_command(stop)
         arrived = self.wait(lambda: self.get("/sil/lift/status")["active_stop"] == stop
@@ -563,7 +619,7 @@ class Rig:
         status, _ = self.lift_trajectory(stop, sim_s)
         return self.succeeded(status) and self.lift_at(stop)
 
-    def wait_permit_fresh_after_grant(self, sim_s=3.0, emulator="/sil/lift/emulator_state"):
+    def wait_permit_fresh_after_grant(self, sim_s=3.0, emulator="/sil/lift/emulator_state", sample=None):
         """Call right after lift_permit(True). -> True when the CTL-017 emulator holds a fresh permit given after it.
 
         The emulator publishes its state every 0.05 s of Gazebo time, so the cached state can be older than the grant.
@@ -573,15 +629,18 @@ class Rig:
         sequence number, which the CTL-017 does not execute again, and the lift stayed at stop 0 without a fault for 60 s.
         So the condition is read only from the second state message that arrives after the call: the first can be on
         its way from before the grant. This only waits; it changes neither the permit nor the emulator's gate."""
-        return self.wait_permit_state(True, sim_s, "permit fresh after the grant", emulator)
+        return self.wait_permit_state(True, sim_s, "permit fresh after the grant", emulator, sample)
 
-    def wait_permit_state(self, fresh, sim_s=3.0, what=None, emulator="/sil/lift/emulator_state"):
+    def wait_permit_state(self, fresh, sim_s=3.0, what=None, emulator="/sil/lift/emulator_state", sample=None):
         """Call right after a change of the permit (lift_permit, permit_silent). -> True when the CTL-017 emulator reports
         permit_fresh == `fresh` in a state message that arrived after the call: the second one, since the first can be on
-        its way from before the change (wait_permit_fresh_after_grant). Never the cached state. Only waits."""
+        its way from before the change (wait_permit_fresh_after_grant). Never the cached state. Only waits.
+        `sample`, when given, is called at every poll (scenarios._LiftWatch.sample, which returns False)."""
         after = self.count(emulator)
-        return self.wait(lambda: self.count(emulator) >= after + 2 and bool(self.get(emulator)["permit_fresh"]) == fresh,
-                         sim_s, what or ("permit fresh" if fresh else "permit withdrawn") + " after the change")
+        sample = sample or (lambda: False)
+        return self.wait(lambda: sample() or (self.count(emulator) >= after + 2 and bool(self.get(emulator)["permit_fresh"]) == fresh),
+                         sim_s, what or ("permit fresh" if fresh else "permit withdrawn") + " after the change",
+                         step=0.005 if sample else 0.02)
 
     def lift_at(self, stop, settle_sim_s=1.0):
         """True when /joint_states shows lift_joint within LIFT_STOP_TOLERANCE_M of the stop, waiting up to settle_sim_s."""
@@ -784,7 +843,8 @@ def run(scenario_name, function, needs_devices=False, uses_base=False, **ready):
         else:
             result = "PASS"
     except Blocked as blocked:
-        result, reason = "BLOCKED", str(blocked)
+        from openamrobot_build1_scene.outcome import blocked_outcome
+        result, reason = blocked_outcome(log.failures, str(blocked))
     except ScenarioFailed as failed:
         reason = str(failed)
     except Exception as error:  # noqa: BLE001 - the log must say what broke

@@ -33,16 +33,16 @@ jobs:
           # CTest names. Static tests and the virtual CAN tests need no simulator.
           - name: static and vcan
             artifact_key: "0"
-            tests: "^test_(rig_wait_baseline|scene|world_and_map|launch_support|command_map|footprint|odometry|candump|docs_and_pins|gravity|baseline1_phases|baseline1_record|baseline1_strict|baseline1_cancel|station_departure|arm_frames|lift_plant|diagnostics|station_marker|canfd_vcan|replay_vcan|clock_gate|lift_permit_wait|park_xfail|permit_waits_static|software_stop|component_liveness|scene_reach_targets)$"
+            tests: "^test_(rig_wait_baseline|scene|world_and_map|launch_support|command_map|footprint|odometry|candump|docs_and_pins|gravity|baseline1_phases|baseline1_record|baseline1_strict|baseline1_cancel|station_departure|arm_frames|lift_plant|lift_stops|lift_fault_regressions|outcome|diagnostics|station_marker|canfd_vcan|replay_vcan|clock_gate|lift_permit_wait|park_xfail|permit_waits_static|software_stop|component_liveness|scene_reach_targets)$"
           - name: firmware_sil drive, lift, cancel
             artifact_key: "1"
-            tests: "^test_scn(01_drive|02_lift_permit|07_cancel_resume)$"
+            tests: "^test_scn(01_drive|02_lift_permit|07_cancel_resume|18_lift_faults)$"
           - name: firmware_sil arms, grasp, single writer
             artifact_key: "2"
             tests: "^test_scn(03_arms_reach|04_grasp|09_single_writer)$"
           - name: faults
             artifact_key: "3"
-            tests: "^test_scn(05_bus_loss|06_stale_sensors|08_arm_power_cut)$"
+            tests: "^test_scn(05_bus_loss|06_stale_sensors|08_arm_power_cut|19_lift_stall|20_lift_hall_supply)$"
           - name: profiles fast and fine
             artifact_key: "4"
             tests: "^test_scn(10_profiles|11_profile_sil_fine|12_profile_fast|13_profile_fine|14_drive_fast|15_grasp_fast)$"

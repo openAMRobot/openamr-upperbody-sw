@@ -36,8 +36,12 @@ def stale_sensors(on):
 
 
 # CTL-017 v1 fault ids, bit n-1 of the fault mask (openamr-platform-fw can_sil/ctl017_emulator.py, F01..F09).
-CTL017_FAULTS = {1: "F01", 2: "F02 wrong direction or limit reached while driving", 3: "F03 stall (no Hall pulses) or overcurrent",
-                 4: "F04 move deadline", 5: "F05", 6: "F06", 7: "F07 supervision lost", 8: "F08", 9: "F09 sensor conflict"}
+# F02 is the model's plausibility fault: wrong direction, a limit in the driving direction, a Hall rate outside its window,
+# a count that disagrees with a stop sensor, or an overrun past the target. After a count lost travel (a stall) the last
+# two raise it on the next move.
+CTL017_FAULTS = {1: "F01", 2: "F02 count or motion implausible (wrong direction, limit, Hall rate, count against a stop sensor, overrun)",
+                 3: "F03 stall (no Hall pulses) or overcurrent", 4: "F04 move deadline", 5: "F05 Hall supply lost while moving",
+                 6: "F06", 7: "F07 supervision lost", 8: "F08", 9: "F09 sensor conflict"}
 
 
 def ctl017_faults(mask):

@@ -32,7 +32,9 @@ def test_the_device_lift_is_a_force_command_inside_the_effort_limit():
 def test_ctl017_fault_bits_are_named():
     assert ctl017_faults(0) == "none"
     assert ctl017_faults(4).startswith("F03")
-    assert ctl017_faults(2 | 64) == "F02 wrong direction or limit reached while driving, F07 supervision lost"
+    text = ctl017_faults(2 | 64)
+    assert text.startswith("F02 count or motion implausible") and "against a stop sensor" in text and text.endswith(", F07 supervision lost")
+    assert ctl017_faults(16) == "F05 Hall supply lost while moving"
 
 
 def test_a_lift_fault_is_reported_and_never_blocked_on_the_real_time_factor():
