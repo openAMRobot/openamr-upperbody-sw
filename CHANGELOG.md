@@ -5,6 +5,12 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### CI (23 Dec 2026; Baseline 1 acceptance takes the pinned Gazebo builds from the ROS snapshot, #193)
+
+- `baseline1-acceptance.yml` installs the pinned Gazebo vendor builds, and the Gazebo libraries they need, from the ROS
+  Jazzy snapshot of 16 Nov 2026. A ROS sync between 20 and 22 Dec removed the pinned builds from packages.ros.org. The three
+  pins and the version check (gz-sim 8.15.0, sdformat 14.9.0) are unchanged. No test, scene or parameter changes.
+
 ### Fixed (18 Dec 2026; Isaac Sim USD import, #180 and #181)
 
 - `isaac_generate_usd.py` defines the physics scene from the job (`/physicsScene`, the job's gravity and 1500 steps per

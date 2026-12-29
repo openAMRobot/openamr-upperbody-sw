@@ -109,6 +109,11 @@ env:
   # #166 carries that API on the clock contract, so the #145 pin (config/pins.yaml platform_sw_pr145) is not built here.
   # #144/#145 (transmit audit, pty relay) are not in the platform integration branch.
   # Gazebo vendor builds as re-pinned by openamr-platform-sw #152 (16 Nov 2026), checked against gz-sim 8.15.0.
+  # They come from the ROS Jazzy snapshot of 16 Nov 2026: a sync between 20 and 22 Dec 2026 removed them from
+  # packages.ros.org (openamr-platform-sw #267). To move the pins, pick a newer snapshot and the builds it lists.
+  # A snapshot is kept for at least six months and its key expires on 1 June 2027.
+  ROS_SNAPSHOT_DATE: '2026-11-16'
+  ROS_SNAPSHOT_KEY: 4B63CF8FDE49746E98FA01DDAD19BAB3CBF125EA
   GZ_SIM_VENDOR: 0.0.13-1noble.20261031.125555
   GZ_TOOLS_VENDOR: 0.0.8-1noble.20261025.230735
   SDFORMAT_VENDOR: 0.0.14-1noble.20261031.120928
@@ -245,6 +250,25 @@ jobs:
           echo "VCAN_RC=$rc" >> "$GITHUB_ENV"
           ip -details link show type vcan | tee -a vcan.txt
           [ "$rc" = "0" ] || echo "ENV_REASON=setup_vcan_all.sh exit $rc: virtual CAN unavailable on this runner" >> "$GITHUB_ENV"
+
+      # Same steps as openamr-platform-sw #269, with one difference: the pattern takes the Gazebo libraries
+      # (ros-jazzy-gz-*-vendor) and leaves out ros-jazzy-gz-ros2-control, which this lane installs and which must
+      # match the ros2_control of packages.ros.org.
+      - name: "ENV/INFRA: ROS snapshot for the pinned Gazebo builds"
+        shell: bash
+        run: |
+          sudo apt-get install -y curl ca-certificates gnupg
+          curl -fsS --retry 5 --retry-delay 5 "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${ROS_SNAPSHOT_KEY}" \
+            | gpg --dearmor > /tmp/ros-snapshots.gpg
+          fpr=$(gpg --show-keys --with-colons /tmp/ros-snapshots.gpg | awk -F: '$1=="fpr"{print $10; exit}')
+          test "${fpr}" = "${ROS_SNAPSHOT_KEY}" || { echo "ENV/INFRA: snapshot key fingerprint ${fpr} is not ${ROS_SNAPSHOT_KEY}"; exit 1; }
+          sudo install -m 644 /tmp/ros-snapshots.gpg /usr/share/keyrings/ros-snapshots.gpg
+          echo "deb [signed-by=/usr/share/keyrings/ros-snapshots.gpg] http://snapshots.ros.org/jazzy/${ROS_SNAPSHOT_DATE}/ubuntu noble main" \
+            | sudo tee /etc/apt/sources.list.d/ros-snapshots.list > /dev/null
+          printf 'Package: ros-jazzy-gz-*-vendor ros-jazzy-sdformat-vendor\nPin: origin snapshots.ros.org\nPin-Priority: 1001\n' \
+            | sudo tee /etc/apt/preferences.d/ros-snapshots > /dev/null
+          sudo apt-get update
+          apt-cache policy ros-jazzy-gz-sim-vendor ros-jazzy-gz-tools-vendor ros-jazzy-sdformat-vendor
 
       - name: "ENV/INFRA: pinned Gazebo vendor builds (as openamr-platform-sw #152)"
         id: gazebo
