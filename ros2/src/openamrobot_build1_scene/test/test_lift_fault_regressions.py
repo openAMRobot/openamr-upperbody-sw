@@ -119,6 +119,9 @@ def test_the_lift_is_stopped_and_the_permit_withdrawn_on_exit(scenario, fault):
     _, _, text = run(scenario, *([fault] if fault else []))
     end = [line for line in text.splitlines() if line.startswith("STAND-IN END")][-1]
     assert "drive_on=False" in end and "permit_on=False" in end, end
+    # review of bff7097 (Brinex45): the exit's own STOP is the last command, so a scenario exit without it is caught even
+    # where the withdrawn permit alone would halt the stand-in's drive
+    assert "last_command=-1" in end, end
 
 
 def test_no_qualifying_clear_frame_leaves_the_rows_unscored():
