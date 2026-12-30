@@ -5,6 +5,13 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Added (24 Dec 2026; Baseline 1 contact record, #190)
+
+- A Baseline 1 mission leg that received no contact message records, per contact sensor, the publisher and subscriber counts
+  of its topic on the Gazebo and the ROS side of the bridge (`contacts.endpoints` in the mission log), and the strict verdict
+  prints the totals behind the existing problem. This separates "no sensor published" from "the messages did not arrive".
+  The gate is unchanged: such a leg still fails. A leg with contact messages runs no extra command. The cause of #190 is open.
+
 ### Fixed (18 Dec 2026; Isaac Sim USD import, #180 and #181)
 
 - `isaac_generate_usd.py` defines the physics scene from the job (`/physicsScene`, the job's gravity and 1500 steps per

@@ -131,6 +131,16 @@ def contact_allowed(event, allowed):
     return None
 
 
+def endpoint_summary(endpoints):
+    """One line on the contact topics of a run without contact messages: on how many of them each side of the bridge
+    had a publisher and a subscriber (baseline1_record.ContactLog). Counts only, no cause."""
+    parts = []
+    for key in ("gz_publishers", "gz_subscribers", "ros_publishers", "ros_subscribers"):
+        counts = [e[key] for e in endpoints.values() if e.get(key) is not None]
+        parts.append(f"{key} on {sum(1 for c in counts if c)} of {len(counts)}" if counts else f"{key} not read")
+    return "topics with " + ", ".join(parts)
+
+
 def contacts(mission, config):
     """Contact sensors were on and delivered messages, and every recorded contact event is in the allowed list with
     its reason (within its force limit); any other contact is a problem."""
@@ -148,7 +158,8 @@ def contacts(mission, config):
                         f"at least {gate['min_sensor_links']} required")
     if sum((record.get("messages") or {}).values()) < gate["min_messages"]:
         problems.append(f"contacts: {sum((record.get('messages') or {}).values())} contact messages received, "
-                        f"at least {gate['min_messages']} required (the sensors may not publish)")
+                        f"at least {gate['min_messages']} required (the sensors may not publish)"
+                        + (f"; {endpoint_summary(record['endpoints'])}" if record.get("endpoints") else ""))
     unaccounted = [e for e in record.get("events", []) if contact_allowed(e, gate["allowed"]) is None]
     for event in unaccounted[:10]:
         where = event["phase"] + (f" ({event['window']})" if event.get("window") else "")
