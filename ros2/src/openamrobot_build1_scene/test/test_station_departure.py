@@ -279,8 +279,9 @@ class _Stamp:
 class _Rig:
     """A base that turns, then drives exactly what the path asks. Records every goal that run() sends."""
 
-    def __init__(self, odom, truth):
+    def __init__(self, odom, truth, odom_scale=1.0, truth_scale=1.0):
         self._odom, self._truth, self.t, self.sent = list(odom), list(truth), 0.0, []
+        self.odom_scale, self.truth_scale = odom_scale, truth_scale   # travelled / asked, per frame
         self.node = types.SimpleNamespace(get_clock=lambda: _Stamp())
 
     def truth(self):
@@ -309,7 +310,9 @@ class _Rig:
         else:
             first, last = goal.path.poses[0].pose.position, goal.path.poses[-1].pose.position
             dx, dy = last.x - first.x, last.y - first.y
-            self._odom[0], self._odom[1] = self._odom[0] + dx, self._odom[1] + dy
+            self._odom[0] += self.odom_scale * dx
+            self._odom[1] += self.odom_scale * dy
+            dx, dy = self.truth_scale * dx, self.truth_scale * dy
             # Ground truth is another frame: the same move, rotated by the yaw difference of the two.
             a = self._truth[2] - self._odom[2]
             self._truth[0] += dx * math.cos(a) - dy * math.sin(a)
@@ -359,11 +362,11 @@ def _fake_ros(monkeypatch):
     monkeypatch.setattr(openamrobot_build1_scene, "scenarios", scenarios, raising=False)
 
 
-def _run_forward(monkeypatch, odom=(5.0, -3.0, 0.4), truth=(0.0, -1.785, -math.pi / 2)):
+def _run_forward(monkeypatch, odom=(5.0, -3.0, 0.4), truth=(0.0, -1.785, -math.pi / 2), **scales):
     _fake_ros(monkeypatch)
     monkeypatch.setattr(sd, "installed_nav2", lambda: (rc2_set(), TREES))
     monkeypatch.setattr(sd, "_scene", _scene)
-    rig, log = _Rig(odom, truth), _RunLog()
+    rig, log = _Rig(odom, truth, **scales), _RunLog()
     sd.run(rig, log, "forward", CONFIG, pose=lambda: (9.0, 9.0, 9.0))
     return rig, log
 
@@ -398,6 +401,20 @@ def test_the_guards_of_the_forward_stage_are_unchanged(monkeypatch):
     assert log.checks["retreat_turn_position_drift"][1:] == (0.0, 0.05)
     assert log.checks["retreat_distance_from_station"][1:] == (pytest.approx(0.25), pytest.approx(0.35))
     assert log.checks["retreat_peak_reverse_speed"][1:] == (0.0, 0.01)
+
+
+def test_a_short_retreat_shows_its_goal_distance_left_apart_from_the_odometry_error(monkeypatch):
+    """#139: 0.27 m by odometry (inside the goal tolerance) and 0.246 m on ground truth. The check fails as before and
+    the observed values say which part is which."""
+    rig, log = _run_forward(monkeypatch, odom_scale=0.90, truth_scale=0.82)
+    length, seen = CONFIG["forward"]["forward_m"], log.observed_items
+    assert seen["retreat_forward_goal_distance_left"] == pytest.approx(0.10 * length)
+    assert seen["retreat_forward_travel_odometry"] == pytest.approx(0.90 * length)
+    assert seen["retreat_forward_travel_ground_truth"] == pytest.approx(0.82 * length)
+    assert seen["retreat_end_pose_odometry"] == pytest.approx(list(rig.odom()))
+    assert seen["retreat_end_pose_ground_truth"] == pytest.approx(list(rig.truth()))
+    value, low, _high = log.checks["retreat_distance_from_station"]
+    assert value == pytest.approx(0.82 * length) and value < low
 
 
 # ------------------------------------------------------------------ D-19 on the direct goal

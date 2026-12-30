@@ -460,7 +460,7 @@ def run(rig, log, name, config=None, pose=None):
                  low=0.0, high=0.05, note="turn in place about base_footprint (#93's axis). Guard value, estimated")
     rig.wait_stopped(10.0)
     # A relative move, sent as one: a straight path in odom from the odometry pose, straight to controller_server.
-    poses = forward_path(rig.odom(), f["forward_m"], f["path_step_m"])
+    poses, forward_start = forward_path(rig.odom(), f["forward_m"], f["path_step_m"]), rig.truth()
     log.data["baseline1"]["retreat_option"].update(goal_from="odometry", frame=f["drive_frame"], poses=len(poses))
     _observed_only(log, "goal", _observe_goal, log, poses, f["drive_frame"])
     handle = rig.send_goal(f["drive_action"], "nav2_msgs.action", "FollowPath",
@@ -475,6 +475,7 @@ def run(rig, log, name, config=None, pose=None):
     end = rig.truth()
     log.quantity("retreat_distance_from_station", math.hypot(end[0] - start[0], end[1] - start[1]), "m",
                  low=f["forward_m"] - 0.05, high=f["forward_m"] + 0.05, note="guard value, estimated")
+    _observed_only(log, "travel", _observe_travel, log, rig, poses, forward_start, end)
     _observed_only(log, "end", _observe_end, log, samples[len(turn_samples):], end)
     speeds, worst = reverse_speed_by_phase({"turn": turn_samples, "forward": samples[len(turn_samples):]})
     for phase, value in speeds.items():
@@ -506,6 +507,20 @@ def _observe_goal(log, poses, frame):
     log.observed("retreat_forward_goal_x", gx, "m", note=f"end of the forward path, {frame} frame")
     log.observed("retreat_forward_goal_y", gy, "m", note=f"end of the forward path, {frame} frame")
     log.observed("retreat_forward_path_poses", len(poses), "", note=f"straight path, {frame} frame")
+
+
+def _observe_travel(log, rig, poses, truth_start, truth_end):
+    """OBSERVED only (#139): the parts of retreat_distance_from_station. The goal and the controller work in odometry,
+    the check in ground truth, so a short distance is the goal distance left, odometry against ground truth, or the
+    drift of the turn (retreat_turn_position_drift)."""
+    odom_end = rig.odom()
+    log.observed("retreat_end_pose_odometry", list(odom_end), "x m, y m, yaw rad", note="odom frame, after the settle wait")
+    log.observed("retreat_end_pose_ground_truth", list(truth_end), "x m, y m, yaw rad", note="ground truth, after the settle wait")
+    log.observed("retreat_forward_goal_distance_left", math.dist(odom_end[:2], poses[-1][:2]), "m",
+                 note="odometry end pose to the end of the forward path, odom frame")
+    log.observed("retreat_forward_travel_odometry", math.dist(odom_end[:2], poses[0][:2]), "m", note="forward stage alone")
+    log.observed("retreat_forward_travel_ground_truth", math.dist(truth_end[:2], truth_start[:2]), "m",
+                 note="forward stage alone")
 
 
 def _observe_end(log, forward_samples, end):

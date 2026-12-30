@@ -158,7 +158,10 @@ picked up three errors of 1 to 5 cm (goal from a sampled AMCL pose, AMCL shift d
 turning in place (runs 49585298668, 49585358326). The path has a pose every 0.05 m: with the two end poses only,
 StationRetreat turned in place until the progress checker aborted (4 of 4 on platform 19c62eb). `allowed` also needs
 the controller and the goal checker registered and the controller not a reverse path (D-19). Observed, not gated:
-`retreat_forward_cumulative_rotation` (sum of |heading steps| over the stage) and `retreat_forward_path_poses`. No
+`retreat_forward_cumulative_rotation` (sum of |heading steps| over the stage) and `retreat_forward_path_poses`. The
+parts of `retreat_distance_from_station` (#139; the goal is in odometry, the check in ground truth):
+`retreat_forward_goal_distance_left`, `retreat_forward_travel_odometry`, `retreat_forward_travel_ground_truth` and the
+end pose in both frames (`retreat_end_pose_odometry`, `retreat_end_pose_ground_truth`). No
 guard changed. The cancellation check runs a second time on such a direct goal with the same limits
 (`cancel_follow_path_*`, read by the strict cancellation gate); the NavigateToPose check is unchanged. Not covered: the
 software Stop gate does not track `follow_path`, so a Stop during the forward stage stops the base and refuses Resume
