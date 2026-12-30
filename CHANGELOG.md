@@ -5,6 +5,16 @@ All notable changes to this repository. Evidence for the description is static a
 
 ## [Unreleased]
 
+### Fixed (19 Dec 2026; gate configuration from an installed workspace, #182)
+
+- `baseline1_gates.load()` without a path reads `config/baseline1_gates.json` from the source tree, else from the
+  installed package share, as `baseline1_cancel.load()` and `station_departure.load()` already do. Before, from a plain
+  `colcon build` install it looked beside `site-packages`, and the end of a Baseline 1 mission (`record()`) raised
+  `FileNotFoundError`. A given path is read as it is. The ament index is imported only for the fallback.
+- New static test `test_baseline1_gates_share` (registered in CMake and in `build1-scene-tests.yml`): it copies the
+  module into an installed layout with a fake ament index. On the old module the installed-layout test fails. No gate,
+  threshold or mission behaviour changed; CI's source-tree path is unchanged.
+
 ### Fixed (18 Dec 2026; Isaac Sim USD import, #180 and #181)
 
 - `isaac_generate_usd.py` defines the physics scene from the job (`/physicsScene`, the job's gravity and 1500 steps per

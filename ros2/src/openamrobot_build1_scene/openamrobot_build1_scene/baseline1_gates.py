@@ -2,7 +2,8 @@
 """Acceptance gates of the strict Baseline 1 verdict beyond "8 of 8": component health for the whole run, Stop and
 cancellation checks, contacts, and complete evidence. No ROS import: scripts/baseline1_strict_verdict.py uses it on the
 artifacts of a leg, test/test_baseline1_strict.py on fixtures. The thresholds and lists are in
-config/baseline1_gates.json, so a change to them is a reviewed change of one file.
+config/baseline1_gates.json, so a change to them is a reviewed change of one file. load() reads it from the source tree,
+else from the installed share; the ament index is imported only for that fallback.
 
 Every gate returns a list of problems; an empty list is a pass of that gate. A missing record is a problem, never a pass.
 Simulation evidence only: functional checks, never hardware, physical or safety evidence.
@@ -16,8 +17,29 @@ GATES_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 
 
 def load(path=None):
-    with open(path or GATES_FILE, encoding="utf-8") as f:
-        return json.load(f)
+    """The gate configuration: the given path, else the source tree, else the installed share (#182).
+
+    From an installed workspace the module sits in site-packages and config/ is installed to the package share
+    (CMakeLists.txt), so GATES_FILE does not exist there. A given path is read as it is, with no fallback.
+    """
+    if path:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    candidates = [GATES_FILE, _share_file()]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            with open(candidate, encoding="utf-8") as f:
+                return json.load(f)
+    raise FileNotFoundError(f"baseline1_gates.json not found in {[c for c in candidates if c]}")
+
+
+def _share_file():
+    """config/baseline1_gates.json in the installed package share, or None outside a sourced workspace."""
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        return os.path.join(get_package_share_directory("openamrobot_build1_scene"), "config", "baseline1_gates.json")
+    except Exception:  # noqa: BLE001 - no ament index outside a sourced workspace
+        return None
 
 
 def _checks(phase_record):
